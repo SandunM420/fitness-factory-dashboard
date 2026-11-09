@@ -187,6 +187,121 @@ router.get('/sales-insights', requirePage('dashboard'), wrap(async (req, res) =>
   res.json({ period, shop, summary: summary[0] ?? {}, daily, monthly, staff, products });
 }));
 
+// Customer database for the dashboard's Customers section.
+//
+// WHY THE PHONE NUMBER IS THE CUSTOMER: VinSim records nearly every walk-in sale
+// against a per-till account (cuscode 'CASH-OGF' / 'CAS-HCM', cusdes 'Cash
+// Customer - ...'), so cuscode identifies the register, not the shopper. The only
+// per-sale identifier is Invoice.Cus_phone_no, which staff capture at the till.
+// Rows are therefore grouped by that number, and a name is shown only where a
+// real one was typed into cusdes - never guessed from anything else.
+//
+// This is the one endpoint that returns personal data, so it is gated on the
+// 'customers' page rather than 'dashboard': a role with the dashboard but not the
+// Customers page gets 403 and the browser hides the section entirely. Responses
+// are no-store so phone numbers are never written to a shared or disk cache.
+const CUSTOMER_SORTS = {
+  orders: 'orders DESC, spend DESC, phone',
+  spend: 'spend DESC, orders DESC, phone',
+  recent: 'lastPurchase DESC, orders DESC, phone',
+  oldest: 'firstPurchase ASC, orders DESC, phone',
+  name: 'CASE WHEN name IS NULL THEN 1 ELSE 0 END, name ASC, phone',
+};
+// A number used on more than this many invoices is treated as a counter or
+// placeholder number re-used at the till, not one person. It is still shown -
+// the data is the data - but the UI flags it so nobody reads it as one shopper.
+const SHARED_NUMBER_ORDERS = 50;
+
+router.get('/customer-insights', requirePage('customers'), wrap(async (req, res) => {
+  const shop = typeof req.query.shop === 'string' ? req.query.shop.trim() : 'all';
+  if (!SHOPS.includes(shop)) return res.status(400).json({ error: `Invalid shop: expected one of ${SHOPS.join(', ')}` });
+
+  const sort = typeof req.query.sort === 'string' ? req.query.sort.trim() : 'orders';
+  if (!Object.hasOwn(CUSTOMER_SORTS, sort)) {
+    return res.status(400).json({ error: `Invalid sort: expected one of ${Object.keys(CUSTOMER_SORTS).join(', ')}` });
+  }
+  // Never interpolated from the request: `sort` is a key into a fixed map above.
+  const orderBy = CUSTOMER_SORTS[sort];
+
+  const rawSearch = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 40) : '';
+  // LIKE wildcards in a search box would otherwise let '%' scan everything.
+  const search = rawSearch ? rawSearch.replace(/[\[\]%_]/g, (ch) => `[${ch}]`) : null;
+
+  const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 100);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+
+  const request = (await getPool()).request()
+    .input('shop', sql.VarChar(30), shop)
+    .input('search', sql.NVarChar(60), search)
+    .input('sharedAt', sql.Int, SHARED_NUMBER_ORDERS)
+    .input('limit', sql.Int, limit)
+    .input('offset', sql.Int, offset);
+
+  const result = await request.query(`
+    -- Same source and same net-sales formula as /sales-insights, so the totals
+    -- here reconcile with the All-time sales tile. Cancelled invoices live in
+    -- dbo.Canceled_Invoice and so are already excluded.
+    DECLARE @lines TABLE (
+      phone varchar(20), invoiceNo varchar(40), saleDate date,
+      accountName varchar(50), revenue float
+    );
+    INSERT INTO @lines
+    SELECT LTRIM(RTRIM(ISNULL(i.Cus_phone_no, ''))),
+           RTRIM(i.ino),
+           CAST(i.idate AS date),
+           CASE WHEN RTRIM(ISNULL(i.cusdes, '')) <> ''
+                 AND RTRIM(ISNULL(i.cusdes, '')) NOT LIKE 'Cash Customer%'
+                THEN RTRIM(i.cusdes) END,
+           i.iquan * i.icost - ISNULL(i.itemdiscount, 0)
+    FROM dbo.Invoice i
+    WHERE (@shop = 'all' OR i.branch = @shop)
+      AND LTRIM(RTRIM(ISNULL(i.Cus_phone_no, ''))) <> '';
+
+    DECLARE @people TABLE (
+      phone varchar(20), name varchar(50), orders int, spend float,
+      firstPurchase date, lastPurchase date
+    );
+    INSERT INTO @people
+    SELECT phone, MAX(accountName), COUNT(DISTINCT invoiceNo), SUM(revenue),
+           MIN(saleDate), MAX(saleDate)
+    FROM @lines GROUP BY phone;
+
+    SELECT COUNT(*) AS customers,
+           ISNULL(SUM(CASE WHEN name IS NOT NULL THEN 1 ELSE 0 END), 0) AS named,
+           ISNULL(SUM(CASE WHEN orders > 1 THEN 1 ELSE 0 END), 0) AS repeatCustomers,
+           ISNULL(SUM(CASE WHEN orders > @sharedAt THEN 1 ELSE 0 END), 0) AS sharedNumbers,
+           ISNULL(SUM(orders), 0) AS totalOrders,
+           ISNULL(SUM(spend), 0) AS totalSpend,
+           -- Invoices with no number recorded at all, so the gap is stated rather than hidden.
+           (SELECT COUNT(DISTINCT RTRIM(i.ino)) FROM dbo.Invoice i
+             WHERE (@shop = 'all' OR i.branch = @shop)
+               AND LTRIM(RTRIM(ISNULL(i.Cus_phone_no, ''))) = '') AS ordersWithoutPhone
+    FROM @people;
+
+    SELECT COUNT(*) AS matches FROM @people
+    WHERE (@search IS NULL OR phone LIKE '%' + @search + '%' ESCAPE '[' OR name LIKE '%' + @search + '%' ESCAPE '[');
+
+    SELECT phone, name, orders, spend,
+           CONVERT(varchar(10), firstPurchase, 23) AS firstPurchase,
+           CONVERT(varchar(10), lastPurchase, 23) AS lastPurchase
+    FROM @people
+    WHERE (@search IS NULL OR phone LIKE '%' + @search + '%' ESCAPE '[' OR name LIKE '%' + @search + '%' ESCAPE '[')
+    ORDER BY ${orderBy}
+    OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;
+  `);
+
+  const [summary = [], matched = [], customers = []] = result.recordsets;
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    shop, sort, limit, offset,
+    search: rawSearch,
+    sharedNumberThreshold: SHARED_NUMBER_ORDERS,
+    summary: summary[0] ?? {},
+    matches: matched[0]?.matches ?? 0,
+    customers,
+  });
+}));
+
 router.get('/metrics/:id', wrap(async (req, res) => {
   const metric = metrics.find((m) => m.id === req.params.id);
   if (!metric) return res.status(404).json({ error: 'Unknown metric' });

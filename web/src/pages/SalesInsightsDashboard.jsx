@@ -4,7 +4,8 @@ import { MonthPickerInput } from '@mantine/dates';
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { getJson } from '../api.js';
 import StatCard from '../components/StatCard.jsx';
-import { compact, money, num } from '../format.jsx';
+import CustomerDatabase from '../components/CustomerDatabase.jsx';
+import { MoneyValue, compact, money, num } from '../format.jsx';
 import { axisTick, gridStroke, tooltipProps } from '../charts.js';
 
 const SHOPS = [
@@ -76,15 +77,6 @@ function Delta({ value, previous, noun = 'last month' }) {
   if (change === null) return <Text size="xs" c="dimmed">No comparable {noun} data</Text>;
   const up = change >= 0;
   return <Text component="span" size="xs" c={up ? 'green.5' : 'red.5'}>{up ? '▲' : '▼'} {Math.abs(change).toFixed(1)}% vs {noun}</Text>;
-}
-
-function MoneyValue({ value }) {
-  return (
-    <span className="money-value">
-      <span className="money-code">LKR</span>
-      <span className="money-amount">{num.format(value)}</span>
-    </span>
-  );
 }
 
 export default function SalesInsightsDashboard() {
@@ -304,6 +296,9 @@ export default function SalesInsightsDashboard() {
               )}
             </Paper>
           </SimpleGrid>
+
+          <CustomerDatabase shop={shop} />
+
           <Text size="xs" c="dimmed">{currentMonth ? 'Current month totals are month-to-date.' : `Showing the full month of ${monthLabel(cleanPeriod)}.`} Cancelled and refunded invoices are excluded from net sales ({summary.excludedCanceledOrders ?? 0} cancelled records, {money.format(summary.excludedRefundAmount ?? 0)} marked as refunded for this sale month). Gross profit excludes lines without a recorded cost ({summary.uncostedLines ?? 0} this month).</Text>
         </>
       )}
