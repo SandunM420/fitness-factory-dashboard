@@ -72,7 +72,8 @@ router.get('/metrics', wrap(async (req, res) => {
 // It never returns customer details or invoice lines. Cancelled invoices are moved by
 // VinSim into dbo.Canceled_Invoice, so dbo.Invoice is the source of completed sales.
 router.get('/sales-insights', requirePage('dashboard'), wrap(async (req, res) => {
-  const period = typeof req.query.period === 'string' ? req.query.period.trim() : '';
+  let period = typeof req.query.period === 'string' ? req.query.period.trim() : '';
+  if (/^\d{4}-\d{2}/.test(period)) period = period.slice(0, 7);
   const shop = typeof req.query.shop === 'string' ? req.query.shop.trim() : 'all';
   if (!/^\d{4}-\d{2}$/.test(period)) return res.status(400).json({ error: 'Invalid period: expected YYYY-MM' });
   if (!SHOPS.includes(shop)) return res.status(400).json({ error: `Invalid shop: expected one of ${SHOPS.join(', ')}` });
@@ -108,6 +109,18 @@ router.get('/sales-insights', requirePage('dashboard'), wrap(async (req, res) =>
       FROM dbo.Invoice i
       WHERE i.idate >= @previousStart AND i.idate < @start
         AND (@shop = 'all' OR i.branch = @shop)
+    ), allTime AS (
+      SELECT MIN(i.idate) AS firstSale,
+             SUM(i.iquan * i.icost - ISNULL(i.itemdiscount, 0)) AS revenue
+      FROM dbo.Invoice i
+      WHERE (@shop = 'all' OR i.branch = @shop)
+    ), excluded AS (
+      -- refund is stored at invoice level and repeated on its lines, so group first.
+      SELECT RTRIM(c.ino) AS invoiceNo, MAX(ISNULL(c.refund, 0)) AS refund
+      FROM dbo.Canceled_Invoice c
+      WHERE c.idate >= @start AND c.idate < @end
+        AND (@shop = 'all' OR c.branch = @shop)
+      GROUP BY RTRIM(c.ino)
     )
     SELECT ISNULL(SUM(revenue), 0) AS revenue,
            COUNT(DISTINCT invoiceNo) AS orders,
@@ -118,7 +131,11 @@ router.get('/sales-insights', requirePage('dashboard'), wrap(async (req, res) =>
            ISNULL(SUM(revenue), 0) AS totalRevenue,
            SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) AS uncostedLines,
            (SELECT ISNULL(SUM(revenue), 0) FROM previous) AS previousRevenue,
-           (SELECT COUNT(DISTINCT invoiceNo) FROM previous) AS previousOrders
+           (SELECT COUNT(DISTINCT invoiceNo) FROM previous) AS previousOrders,
+           (SELECT ISNULL(revenue, 0) FROM allTime) AS allTimeRevenue,
+           (SELECT firstSale FROM allTime) AS firstSale,
+           (SELECT COUNT(*) FROM excluded) AS excludedCanceledOrders,
+           (SELECT ISNULL(SUM(refund), 0) FROM excluded) AS excludedRefundAmount
     FROM selected;
 
     ;WITH days AS (

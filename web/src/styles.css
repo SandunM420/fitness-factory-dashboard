@@ -17,8 +17,13 @@
 
 .is-refreshing { opacity: 0.58; transition: opacity 0.15s ease; }
 .rank-dot { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700; flex: 0 0 auto; }
+.sales-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--mantine-spacing-lg); }
+.money-value { display: inline-flex; align-items: baseline; gap: 7px; max-width: 100%; white-space: nowrap; }
+.money-code { color: var(--mantine-color-dimmed); font-size: 0.48em; font-weight: 700; letter-spacing: 0.04em; }
+.money-amount { font-size: clamp(24px, 1.85vw, 30px); font-variant-numeric: tabular-nums; letter-spacing: -0.025em; }
 @media (max-width: 48em) {
   .sales-toolbar .mantine-Group-root { align-items: stretch; width: 100%; }
   .sales-toolbar .mantine-SegmentedControl-root { width: 100%; }
   .sales-toolbar .mantine-InputWrapper-root { width: 100% !important; }
+  .sales-kpi-grid { grid-template-columns: 1fr; }
 }
