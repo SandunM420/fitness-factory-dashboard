@@ -68,6 +68,108 @@ router.get('/metrics', wrap(async (req, res) => {
     .map(({ sql: _omit, ...meta }) => meta));
 }));
 
+// A deliberately narrow, aggregated view for the authenticated commerce dashboard.
+// It never returns customer details or invoice lines. Cancelled invoices are moved by
+// VinSim into dbo.Canceled_Invoice, so dbo.Invoice is the source of completed sales.
+router.get('/sales-insights', requirePage('dashboard'), wrap(async (req, res) => {
+  const period = typeof req.query.period === 'string' ? req.query.period.trim() : '';
+  const shop = typeof req.query.shop === 'string' ? req.query.shop.trim() : 'all';
+  if (!/^\d{4}-\d{2}$/.test(period)) return res.status(400).json({ error: 'Invalid period: expected YYYY-MM' });
+  if (!SHOPS.includes(shop)) return res.status(400).json({ error: `Invalid shop: expected one of ${SHOPS.join(', ')}` });
+
+  const [year, month] = period.split('-').map(Number);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12) {
+    return res.status(400).json({ error: 'Invalid period: expected YYYY-MM' });
+  }
+  const start = new Date(Date.UTC(year, month - 1, 1));
+  const request = (await getPool()).request()
+    .input('start', sql.Date, start)
+    .input('shop', sql.VarChar(30), shop);
+  const result = await request.query(`
+    DECLARE @end date = DATEADD(month, 1, @start);
+    DECLARE @previousStart date = DATEADD(month, -1, @start);
+    DECLARE @historyStart date = DATEADD(month, -12, @start);
+
+    ;WITH selected AS (
+      SELECT RTRIM(i.ino) AS invoiceNo, i.idate AS saleDate,
+             COALESCE(NULLIF(RTRIM(i.staff), ''), 'Unassigned') AS staff,
+             RTRIM(i.iitcode) AS itemCode,
+             RTRIM(COALESCE(s.itname, i.iitdes, i.iitcode)) AS itemName,
+             i.iquan AS qty,
+             i.iquan * i.icost - ISNULL(i.itemdiscount, 0) AS revenue,
+             i.iquan * NULLIF(i.costprice, 0) AS cost
+      FROM dbo.Invoice i
+      LEFT JOIN dbo.Stock s ON RTRIM(s.itcode) = RTRIM(i.iitcode)
+      WHERE i.idate >= @start AND i.idate < @end
+        AND (@shop = 'all' OR i.branch = @shop)
+    ), previous AS (
+      SELECT RTRIM(i.ino) AS invoiceNo,
+             i.iquan * i.icost - ISNULL(i.itemdiscount, 0) AS revenue
+      FROM dbo.Invoice i
+      WHERE i.idate >= @previousStart AND i.idate < @start
+        AND (@shop = 'all' OR i.branch = @shop)
+    )
+    SELECT ISNULL(SUM(revenue), 0) AS revenue,
+           COUNT(DISTINCT invoiceNo) AS orders,
+           CASE WHEN COUNT(DISTINCT invoiceNo) > 0
+             THEN ISNULL(SUM(revenue), 0) / COUNT(DISTINCT invoiceNo) END AS averageOrder,
+           SUM(CASE WHEN cost IS NOT NULL THEN revenue - cost END) AS grossProfit,
+           SUM(CASE WHEN cost IS NOT NULL THEN revenue END) AS costedRevenue,
+           ISNULL(SUM(revenue), 0) AS totalRevenue,
+           SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) AS uncostedLines,
+           (SELECT ISNULL(SUM(revenue), 0) FROM previous) AS previousRevenue,
+           (SELECT COUNT(DISTINCT invoiceNo) FROM previous) AS previousOrders
+    FROM selected;
+
+    ;WITH days AS (
+      SELECT CAST(i.idate AS date) AS day,
+             SUM(i.iquan * i.icost - ISNULL(i.itemdiscount, 0)) AS revenue
+      FROM dbo.Invoice i
+      WHERE i.idate >= @start AND i.idate < @end
+        AND (@shop = 'all' OR i.branch = @shop)
+      GROUP BY CAST(i.idate AS date)
+    )
+    SELECT CONVERT(varchar(10), day, 23) AS day, revenue FROM days ORDER BY day;
+
+    ;WITH months AS (
+      SELECT DATEFROMPARTS(YEAR(i.idate), MONTH(i.idate), 1) AS monthStart,
+             SUM(i.iquan * i.icost - ISNULL(i.itemdiscount, 0)) AS revenue,
+             COUNT(DISTINCT RTRIM(i.ino)) AS orders
+      FROM dbo.Invoice i
+      WHERE i.idate >= @historyStart AND i.idate < @end
+        AND (@shop = 'all' OR i.branch = @shop)
+      GROUP BY YEAR(i.idate), MONTH(i.idate)
+    )
+    SELECT CONVERT(varchar(7), monthStart, 23) AS month, revenue, orders
+    FROM months ORDER BY monthStart;
+
+    SELECT TOP 6 staff, SUM(revenue) AS revenue, COUNT(DISTINCT invoiceNo) AS orders
+    FROM (
+      SELECT COALESCE(NULLIF(RTRIM(i.staff), ''), 'Unassigned') AS staff,
+             RTRIM(i.ino) AS invoiceNo,
+             i.iquan * i.icost - ISNULL(i.itemdiscount, 0) AS revenue
+      FROM dbo.Invoice i
+      WHERE i.idate >= @start AND i.idate < @end
+        AND (@shop = 'all' OR i.branch = @shop)
+    ) x
+    GROUP BY staff ORDER BY revenue DESC, orders DESC, staff;
+
+    SELECT TOP 8 RTRIM(i.iitcode) AS itemCode,
+           RTRIM(COALESCE(s.itname, i.iitdes, i.iitcode)) AS itemName,
+           SUM(i.iquan) AS units,
+           SUM(i.iquan * i.icost - ISNULL(i.itemdiscount, 0)) AS revenue
+    FROM dbo.Invoice i
+    LEFT JOIN dbo.Stock s ON RTRIM(s.itcode) = RTRIM(i.iitcode)
+    WHERE i.idate >= @start AND i.idate < @end
+      AND (@shop = 'all' OR i.branch = @shop)
+    GROUP BY RTRIM(i.iitcode), RTRIM(COALESCE(s.itname, i.iitdes, i.iitcode))
+    ORDER BY revenue DESC, units DESC, itemName;
+  `);
+
+  const [summary = [], daily = [], monthly = [], staff = [], products = []] = result.recordsets;
+  res.json({ period, shop, summary: summary[0] ?? {}, daily, monthly, staff, products });
+}));
+
 router.get('/metrics/:id', wrap(async (req, res) => {
   const metric = metrics.find((m) => m.id === req.params.id);
   if (!metric) return res.status(404).json({ error: 'Unknown metric' });

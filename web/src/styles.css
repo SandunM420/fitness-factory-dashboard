@@ -14,3 +14,11 @@
 
 /* Recharts draws a focus box around a clicked chart; it adds nothing here. */
 .recharts-wrapper *:focus { outline: none; }
+
+.is-refreshing { opacity: 0.58; transition: opacity 0.15s ease; }
+.rank-dot { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700; flex: 0 0 auto; }
+@media (max-width: 48em) {
+  .sales-toolbar .mantine-Group-root { align-items: stretch; width: 100%; }
+  .sales-toolbar .mantine-SegmentedControl-root { width: 100%; }
+  .sales-toolbar .mantine-InputWrapper-root { width: 100% !important; }
+}
