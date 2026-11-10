@@ -11,6 +11,13 @@ export async function requestJson(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  if (!res.ok) {
+    // The status travels with the error so a caller can tell "you may not see
+    // this" (403) apart from a real failure and hide the section instead of
+    // showing an alarming red alert.
+    const error = new Error(body.error || `Request failed (${res.status})`);
+    error.status = res.status;
+    throw error;
+  }
   return body;
 }

@@ -52,6 +52,42 @@ const SCHEMA = [
     active      INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
+  // Website-owned product content. The POS remains the authority for the base
+  // item, price and physical stock; these fields never write back to SQL Server.
+  `CREATE TABLE IF NOT EXISTS website_products (
+    item_code        TEXT PRIMARY KEY,
+    title            TEXT,
+    brand            TEXT,
+    category         TEXT CHECK (category IS NULL OR category IN ('Protein','Creatine','Pre-Workouts','Fat Burners','Recovery','Accessories')),
+    description      TEXT,
+    status           TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','archived')),
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS product_merchandising (
+    item_code        TEXT PRIMARY KEY,
+    image_url        TEXT,
+    benefits         TEXT,
+    ingredients      TEXT,
+    usage            TEXT,
+    warnings         TEXT,
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  // Size/weight belongs to the website catalogue because VinSim does not carry
+  // it. `code` becomes the stable SKU segment (for example 2LB or 500G).
+  `CREATE TABLE IF NOT EXISTS product_sizes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_code   TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    value       REAL,
+    unit        TEXT NOT NULL CHECK (unit IN ('g','kg','lb','ml','L','capsules','tablets','servings','pieces','unit')),
+    code        TEXT NOT NULL,
+    active      INTEGER NOT NULL DEFAULT 1,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (item_code, code)
+  )`,
+  'CREATE INDEX IF NOT EXISTS product_sizes_item_idx ON product_sizes (item_code, sort_order)',
   // One row per (POS product x flavour x location); see catalog.js.
   `CREATE TABLE IF NOT EXISTS product_variants (
     item_code       TEXT NOT NULL,
@@ -68,6 +104,33 @@ const SCHEMA = [
     PRIMARY KEY (item_code, flavour_id, location)
   )`,
   'CREATE INDEX IF NOT EXISTS product_variants_location_idx ON product_variants (location, qty)',
+  `CREATE TABLE IF NOT EXISTS customers (
+    id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+    phone TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS customer_sessions (
+    token_hash TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY, order_number TEXT NOT NULL UNIQUE, customer_id TEXT NOT NULL REFERENCES customers(id),
+    status TEXT NOT NULL DEFAULT 'pending_payment', payment_method TEXT NOT NULL,
+    payment_reference TEXT, subtotal REAL NOT NULL, delivery_fee REAL NOT NULL DEFAULT 0, total REAL NOT NULL,
+    delivery_name TEXT NOT NULL, delivery_phone TEXT NOT NULL, delivery_address TEXT NOT NULL,
+    delivery_city TEXT NOT NULL, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    item_code TEXT NOT NULL, title TEXT NOT NULL, size_id INTEGER, size_label TEXT,
+    flavour_id INTEGER, flavour_name TEXT, quantity INTEGER NOT NULL CHECK(quantity > 0),
+    unit_price REAL NOT NULL, line_total REAL NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS order_reservations (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, item_code TEXT NOT NULL,
+    flavour_id INTEGER NOT NULL, location TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0),
+    PRIMARY KEY(order_id,item_code,flavour_id,location)
+  )`,
+  'CREATE INDEX IF NOT EXISTS orders_customer_idx ON orders (customer_id, created_at DESC)',
 ];
 
 // Created once per process (one round trip); every query waits for it. A
@@ -101,6 +164,12 @@ export async function all(sql, ...args) {
 export async function run(sql, ...args) {
   const result = await execute(sql, args);
   return { changes: result.rowsAffected, lastInsertRowid: result.lastInsertRowid === undefined ? undefined : Number(result.lastInsertRowid) };
+}
+
+/** Execute a group of writes atomically. */
+export async function batch(statements) {
+  await init();
+  return client.batch(statements.map(({ sql, args = [] }) => ({ sql, args })), 'write');
 }
 
 // SQLite has no boolean type; turn these 0/1 columns back into true/false for JSON.
