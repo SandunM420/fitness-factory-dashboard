@@ -23,6 +23,11 @@ app.use(cors({
   origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').split(','),
   credentials: true,
 }));
+// The Product Studio save bundles the whole product (long text fields + the
+// photo list + every Option) in one request, so it needs more than the tight
+// default. This parser matches first and marks the body parsed; the 16kb
+// parser below then skips it and still guards every other route.
+app.use('/api/catalog/product-studio', express.json({ limit: '512kb' }));
 app.use(express.json({ limit: '16kb' }));
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 120 }));
 app.use('/api', routes);

@@ -1,22 +1,22 @@
 /**
- * Products (Shopify-style) — Milestone 1 prototype.
+ * Products (Shopify-style) — Milestone 2.
  *
  * One place to add a product, link its read-only VinSim stock item, write the
  * storefront content, upload photos, and build Options (flavour / weight /
  * both) with per-row stock, price, image and visibility.
  *
- * IMPORTANT — this is a REVIEWABLE PROTOTYPE.
- * Everything a staff member does here is kept in the browser only
- * (React state + localStorage). Nothing is written to the live store, the
- * VinSim POS, or any production table. That is deliberate: it lets Sandun try
- * the whole workflow on a preview URL without touching real data. Wiring the
- * saves to the API, and deciding where uploaded images are stored, is the next
- * milestone — see the banner in the editor.
+ * WHAT'S REAL NOW (M2):
+ *  - Saving writes the product to the website catalogue (app database), so a
+ *    draft survives a reload AND a different browser. Reopen it to carry on.
+ *  - Photos upload straight to a Vercel Blob store and render from there in the
+ *    admin and the storefront preview, with the fallback chain exact Option
+ *    photo -> flavour -> weight -> cover ("using cover photo" is shown).
+ *  - The POS (VinSim) stays read-only and is only ever read for stock/price.
  *
  * Naming follows Lead's review: "Option" (not variant/sub-product),
  * "Linked stock item (VinSim)", and Stock is a field on each Option.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActionIcon, Alert, Badge, Box, Button, Card, Code, FileButton, Group, Image, Loader, Paper,
   Radio, ScrollArea, Select, SimpleGrid, Stack, Switch, Table, TagsInput, Text, TextInput,
@@ -26,17 +26,17 @@ import {
   IconArrowLeft, IconChecks, IconExclamationCircle, IconEye, IconPhoto,
   IconPhotoPlus, IconPlus, IconSearch, IconStar, IconStarFilled, IconTrash, IconWand,
 } from '@tabler/icons-react';
+import { upload } from '@vercel/blob/client';
 import { requestJson } from '../api.js';
 import { money } from '../format.jsx';
 import { notify } from '../notify.js';
 
 const statusColor = { draft: 'gray', active: 'green', archived: 'orange' };
-const STORE_KEY = 'ff.product-studio.drafts.v1';
 
 /* Sample catalogue used only when the live /catalog/products call fails — e.g.
- * on a preview deployment with no database wired. It keeps this prototype fully
- * explorable without ever connecting to production data. The real page uses the
- * live payload whenever it is available. */
+ * on a preview deployment where the read-only POS credentials are intentionally
+ * absent. It keeps the product list explorable; saving, loading and photo
+ * uploads still use the real database and Blob store. */
 const SAMPLE_DATA = {
   sample: true,
   websiteCategories: ['Protein', 'Creatine', 'Pre-Workouts', 'Fat Burners', 'Recovery', 'Accessories'],
@@ -69,15 +69,6 @@ const SAMPLE_DATA = {
 };
 const slug = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 8);
 
-/* localStorage is the prototype's "database": it survives a refresh so Sandun
- * can come back to a half-built product, but it never leaves the browser. */
-const loadDrafts = () => {
-  try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}'); } catch { return {}; }
-};
-const saveDrafts = (drafts) => {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(drafts)); } catch { /* quota — prototype only */ }
-};
-
 const blankDraft = (product) => ({
   itemCode: product?.itemCode ?? '',
   title: product?.website?.title ?? product?.itemName ?? '',
@@ -89,7 +80,7 @@ const blankDraft = (product) => ({
   usage: product?.website?.usage ?? '',
   warnings: product?.website?.warnings ?? '',
   status: product?.website?.status ?? 'draft',
-  images: [],            // { id, name, dataUrl, scope:'cover'|'flavour'|'weight'|'combo', flavour, weight }
+  images: [],            // { id, url, name, scope:'cover'|'flavour'|'weight'|'combo', flavour, weight }
   coverId: null,
   variantType: 'flavour', // 'flavour' | 'weight' | 'both'
   flavourOptions: [],     // flavours the product actually sells
@@ -138,6 +129,8 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
   const [draft, setDraft] = useState(() => initialDraft || blankDraft(product));
   const [showPreview, setShowPreview] = useState(true);
   const [preview, setPreview] = useState({ flavour: '', weight: '' });
+  const [uploading, setUploading] = useState(0);
+  const [saving, setSaving] = useState(false);
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
 
   const linked = useMemo(
@@ -149,14 +142,29 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
   // If the linked item already has website content, it is already set up.
   const alreadySetUp = linked && draft.itemCode && (linked.website?.title || linked.website?.status === 'active') && !initialDraft;
 
+  // Upload each file straight to Vercel Blob; store the returned public URL.
   const addFiles = useCallback((files) => {
-    Array.from(files || []).forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = () => setDraft((d) => {
-        const img = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: file.name, dataUrl: reader.result, scope: 'flavour', flavour: '', weight: '' };
-        return { ...d, images: [...d.images, img], coverId: d.coverId || img.id };
-      });
-      reader.readAsDataURL(file);
+    Array.from(files || []).forEach(async (file) => {
+      setUploading((n) => n + 1);
+      try {
+        const result = await upload(file.name, file, {
+          access: 'public',
+          handleUploadUrl: '/api/catalog/product-studio/upload',
+          contentType: file.type,
+        });
+        setDraft((d) => {
+          const img = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name, url: result.url, pathname: result.pathname,
+            scope: 'flavour', flavour: '', weight: '',
+          };
+          return { ...d, images: [...d.images, img], coverId: d.coverId || img.id };
+        });
+      } catch (error) {
+        notify.error(error?.message || `Could not upload ${file.name}`);
+      } finally {
+        setUploading((n) => n - 1);
+      }
     });
   }, []);
 
@@ -173,7 +181,7 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
   const previewResolved = resolveImage(draft, previewOption?.flavour, previewOption?.weight);
   const previewPrice = previewOption?.price !== '' && previewOption?.price != null ? Number(previewOption.price) : linked?.price;
 
-  // Inline "not ready to publish" flags — same rules the API enforces today.
+  // Inline "not ready to publish" flags — same rules the API enforces.
   const issues = [];
   if (!draft.itemCode) issues.push('Link a stock item (VinSim) — you can’t publish until it’s linked.');
   if (!draft.title) issues.push('Add a website title.');
@@ -187,7 +195,22 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
   const imageChoices = draft.images.map((i, idx) => ({ value: i.id, label: i.name || `Photo ${idx + 1}` }));
   const posItemOptions = data.products.map((p) => ({ value: p.itemCode, label: `${p.itemName} · ${p.itemCode}` }));
 
-  const save = () => { onSaved(draft); notify.success('Draft saved in this browser (prototype — not published).'); };
+  const save = async () => {
+    if (!draft.itemCode) { notify.error('Link a stock item (VinSim) before saving.'); return; }
+    setSaving(true);
+    try {
+      const { product: saved } = await requestJson(`/catalog/product-studio/${encodeURIComponent(draft.itemCode)}`, {
+        method: 'PUT', body: draft,
+      });
+      setDraft(saved);
+      notify.success(saved.status === 'active' ? 'Saved and published to the website catalogue.' : 'Draft saved to the website catalogue.');
+      onSaved(saved);
+    } catch (error) {
+      notify.error(error?.message || 'Could not save — please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <Stack gap="lg">
@@ -206,13 +229,11 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
           <Button variant="default" leftSection={<IconEye size={16} />} onClick={() => setShowPreview((s) => !s)}>
             {showPreview ? 'Hide preview' : 'Storefront preview'}
           </Button>
-          <Button color="orange" onClick={save}>Save draft</Button>
+          <Button color="orange" onClick={save} loading={saving} disabled={!draft.itemCode}>
+            {draft.status === 'active' ? 'Save & publish' : 'Save draft'}
+          </Button>
         </Group>
       </Group>
-
-      <Alert color="yellow" variant="light" icon={<IconExclamationCircle size={18} />} title="Prototype preview — nothing is saved to the live store">
-        Try the full workflow here. Drafts are kept in this browser only; the live website, the VinSim POS and production data are untouched. Photos are previewed locally — in production they’ll be stored in a dedicated image store (recommended: Vercel Blob). Saving to the real catalogue is the next milestone.
-      </Alert>
 
       <SimpleGrid cols={{ base: 1, lg: showPreview ? 2 : 1 }} spacing="lg">
         <Stack gap="lg">
@@ -254,7 +275,10 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
           {/* 2 — Photos (flavour-level is the default; exact photo is secondary) */}
           <Paper>
             <Group justify="space-between" mb="md">
-              <Title order={3} fz="md">Photos</Title>
+              <Group gap="xs">
+                <Title order={3} fz="md">Photos</Title>
+                {uploading > 0 && <Group gap={6}><Loader size="xs" /><Text size="xs" c="dimmed">Uploading {uploading}…</Text></Group>}
+              </Group>
               <FileButton multiple accept="image/*" onChange={addFiles}>
                 {(props) => <Button {...props} size="xs" variant="light" leftSection={<IconPhotoPlus size={15} />}>Upload</Button>}
               </FileButton>
@@ -271,7 +295,7 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
                 <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
                   {draft.images.map((img) => (
                     <Card key={img.id} p="xs" withBorder radius="md">
-                      <Card.Section><Image src={img.dataUrl} h={110} fit="cover" alt={img.name} /></Card.Section>
+                      <Card.Section><Image src={img.url} h={110} fit="cover" alt={img.name} /></Card.Section>
                       <Group justify="space-between" mt="xs" gap={4}>
                         <Tooltip label={draft.coverId === img.id ? 'Cover photo' : 'Set as cover'}>
                           <ActionIcon variant="subtle" color="orange" aria-label="Set cover" onClick={() => set({ coverId: img.id })}>
@@ -352,7 +376,7 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
                           <Table.Td><TextInput w={80} size="xs" type="number" min={0} value={v.qty} onChange={(e) => setOption(v.id, { qty: e.currentTarget.value })} /></Table.Td>
                           <Table.Td><TextInput w={110} size="xs" type="number" min={0} placeholder={linked?.price ? money.format(linked.price) : 'POS'} value={v.price} onChange={(e) => setOption(v.id, { price: e.currentTarget.value })} /></Table.Td>
                           <Table.Td><Select w={140} size="xs" clearable placeholder="Auto" data={imageChoices} value={v.imageId} onChange={(id) => setOption(v.id, { imageId: id })} /></Table.Td>
-                          <Table.Td>{shown ? <Image src={shown.dataUrl} w={32} h={32} radius="sm" fit="cover" alt="" /> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
+                          <Table.Td>{shown ? <Image src={shown.url} w={32} h={32} radius="sm" fit="cover" alt="" /> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
                           <Table.Td><Switch size="sm" checked={v.visible} onChange={(e) => setOption(v.id, { visible: e.currentTarget.checked })} /></Table.Td>
                           <Table.Td><ActionIcon variant="subtle" color="red" aria-label="Remove Option" onClick={() => set({ options: draft.options.filter((x) => x.id !== v.id) })}><IconTrash size={15} /></ActionIcon></Table.Td>
                         </Table.Tr>
@@ -383,7 +407,7 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
               <Title order={3} fz="md" mb="md">Storefront preview</Title>
               <Card withBorder radius="md" p="md">
                 <Card.Section>
-                  {previewResolved.img ? <Image src={previewResolved.img.dataUrl} h={220} fit="cover" alt={draft.title} />
+                  {previewResolved.img ? <Image src={previewResolved.img.url} h={220} fit="cover" alt={draft.title} />
                     : <Group justify="center" h={220}><IconPhoto size={30} /></Group>}
                 </Card.Section>
                 <Stack gap={6} mt="md">
@@ -414,54 +438,83 @@ export default function ProductStudioPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [editing, setEditing] = useState(null); // product | 'new'
-  const [drafts, setDrafts] = useState(loadDrafts);
-  const draftsRef = useRef(drafts);
-  draftsRef.current = drafts;
+  const [editing, setEditing] = useState(null); // { product, draft }
+  const [saved, setSaved] = useState({});        // item_code -> saved summary
+  const [opening, setOpening] = useState(false);
+
+  const loadSaved = useCallback(() => {
+    requestJson('/catalog/product-studio')
+      .then((r) => setSaved(Object.fromEntries((r.products || []).map((p) => [p.item_code, p]))))
+      .catch(() => { /* studio list is best-effort; the POS/sample list still shows */ });
+  }, []);
 
   useEffect(() => {
     requestJson('/catalog/products')
       .then(setData)
-      .catch(() => setData(SAMPLE_DATA)); // preview with no DB — fall back to sample so the UI is still explorable
-  }, []);
+      .catch(() => setData(SAMPLE_DATA)); // preview with no POS — fall back to sample so the UI is explorable
+    loadSaved();
+  }, [loadSaved]);
 
-  const persist = (draft) => {
-    const next = { ...draftsRef.current, [draft.itemCode || `new-${Date.now()}`]: draft };
-    setDrafts(next); saveDrafts(next);
+  // Open a product: load its saved record if there is one, else start blank.
+  const openProduct = async (product) => {
+    const itemCode = product?.itemCode;
+    if (!itemCode) { setEditing({ product: null, draft: blankDraft(null) }); return; }
+    setOpening(true);
+    try {
+      const { product: existing } = await requestJson(`/catalog/product-studio/${encodeURIComponent(itemCode)}`);
+      setEditing({ product, draft: existing });
+    } catch {
+      setEditing({ product, draft: blankDraft(product) }); // not set up yet
+    } finally {
+      setOpening(false);
+    }
   };
 
-  const rows = useMemo(() => {
+  // Merge the POS/sample products with any saved-only products (saved under an
+  // item code the current POS list doesn't include — e.g. on the sample preview).
+  const merged = useMemo(() => {
     if (!data) return [];
+    const list = [...data.products];
+    const known = new Set(list.map((p) => p.itemCode));
+    for (const [code, s] of Object.entries(saved)) {
+      if (!known.has(code)) {
+        list.push({ itemCode: code, itemName: s.title || code, price: null, pos: {}, variants: [], sizes: [],
+          website: { title: s.title, brand: s.brand, category: s.category, status: s.status } });
+      }
+    }
+    return list;
+  }, [data, saved]);
+
+  const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.products.filter((p) => !q || [p.itemCode, p.itemName, p.website?.title, p.website?.brand, p.website?.category]
+    return merged.filter((p) => !q || [p.itemCode, p.itemName, p.website?.title, p.website?.brand, p.website?.category]
       .some((v) => String(v ?? '').toLowerCase().includes(q)));
-  }, [data, search]);
+  }, [merged, search]);
 
   if (!data && !error) return <Loader />;
   if (!data) return <Alert color="red" title="Could not load products">{error}</Alert>;
 
   if (editing) {
-    const product = editing === 'new' ? null : editing;
-    const initial = drafts[product?.itemCode];
     return (
-      <ProductEditor product={product} data={data} initialDraft={initial}
+      <ProductEditor product={editing.product} data={data} initialDraft={editing.draft}
         onBack={() => setEditing(null)}
-        onSaved={(draft) => { persist(draft); setEditing(null); }} />
+        onSaved={() => { loadSaved(); }} />
     );
   }
 
   return (
     <Stack gap="lg">
-      <Alert color="yellow" variant="light" icon={<IconExclamationCircle size={18} />} title="Prototype preview">
-        This is the new Shopify-style Products area for review. Opening a product or adding one lets you try the full add → upload → Options flow. Nothing is saved to the live store yet.
-        {data.sample && ' Showing sample products — the live catalogue isn’t connected on this preview, so you can try the workflow safely without touching real data.'}
-      </Alert>
+      {data.sample && (
+        <Alert color="yellow" variant="light" icon={<IconExclamationCircle size={18} />} title="Sample stock list on this preview">
+          The read-only POS isn’t connected on this preview, so the product list below is sample data. Saving, reopening and photo uploads are fully real — they use the website catalogue database and the image store — so you can test the whole workflow safely without touching the live shop.
+        </Alert>
+      )}
       <Paper>
         <Group justify="space-between" align="end" wrap="wrap">
           <div><Title order={2} fz="lg">Products</Title><Text size="sm" c="dimmed">Add a product, upload photos and build Options in one place.</Text></div>
           <Group>
-            <Badge color="orange" variant="light">{rows.length} of {data.products.length}</Badge>
-            <Button color="orange" leftSection={<IconPlus size={16} />} onClick={() => setEditing('new')}>Add product</Button>
+            <Badge color="orange" variant="light">{rows.length} of {merged.length}</Badge>
+            <Button color="orange" leftSection={<IconPlus size={16} />} loading={opening} onClick={() => openProduct(null)}>Add product</Button>
           </Group>
         </Group>
         <TextInput mt="md" placeholder="Search product, code, brand or category" leftSection={<IconSearch size={16} />}
@@ -472,23 +525,24 @@ export default function ProductStudioPage() {
           <Table verticalSpacing="sm" horizontalSpacing="md" miw={820} highlightOnHover>
             <Table.Thead><Table.Tr>
               <Table.Th>Product</Table.Th><Table.Th>Brand</Table.Th><Table.Th>Category</Table.Th>
-              <Table.Th>Options</Table.Th><Table.Th>POS price</Table.Th><Table.Th>Status</Table.Th><Table.Th>Draft</Table.Th>
+              <Table.Th>Options</Table.Th><Table.Th>POS price</Table.Th><Table.Th>Status</Table.Th><Table.Th>Saved</Table.Th>
             </Table.Tr></Table.Thead>
             <Table.Tbody>
               {!rows.length && (
                 <Table.Tr><Table.Td colSpan={7}><Text size="sm" c="dimmed" ta="center" py="md">No products match your search. Clear the search, or use “Add product” to set up a new one.</Text></Table.Td></Table.Tr>
               )}
               {rows.map((p) => {
-                const d = drafts[p.itemCode];
+                const s = saved[p.itemCode];
+                const status = s?.status || p.website?.status || 'draft';
                 return (
-                  <Table.Tr key={p.itemCode} style={{ cursor: 'pointer' }} onClick={() => setEditing(p)}>
-                    <Table.Td><Text size="sm" fw={600}>{p.website?.title || p.itemName}</Text><Code>{p.itemCode}</Code></Table.Td>
-                    <Table.Td>{p.website?.brand || '—'}</Table.Td>
-                    <Table.Td>{p.website?.category || '—'}</Table.Td>
-                    <Table.Td>{d?.options?.length ?? p.variants.length ?? 0}</Table.Td>
+                  <Table.Tr key={p.itemCode} style={{ cursor: 'pointer' }} onClick={() => openProduct(p)}>
+                    <Table.Td><Text size="sm" fw={600}>{s?.title || p.website?.title || p.itemName}</Text><Code>{p.itemCode}</Code></Table.Td>
+                    <Table.Td>{s?.brand || p.website?.brand || '—'}</Table.Td>
+                    <Table.Td>{s?.category || p.website?.category || '—'}</Table.Td>
+                    <Table.Td>{s?.optionCount ?? p.variants.length ?? 0}</Table.Td>
                     <Table.Td>{p.price ? money.format(p.price) : '—'}</Table.Td>
-                    <Table.Td><Badge color={statusColor[(d?.status) || p.website?.status] ?? 'gray'} variant="light">{(d?.status) || p.website?.status || 'draft'}</Badge></Table.Td>
-                    <Table.Td>{d ? <Badge size="sm" variant="dot" color="yellow">Saved locally</Badge> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
+                    <Table.Td><Badge color={statusColor[status] ?? 'gray'} variant="light">{status}</Badge></Table.Td>
+                    <Table.Td>{s ? <Badge size="sm" variant="dot" color="green">Saved</Badge> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
                   </Table.Tr>
                 );
               })}

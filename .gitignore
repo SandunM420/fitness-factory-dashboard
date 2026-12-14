@@ -6,3 +6,4 @@ dist/
 api/data/
 
 .vercel/
+.env*

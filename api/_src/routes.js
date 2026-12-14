@@ -4,6 +4,7 @@ import { metrics } from './metrics.js';
 import { login, logout, publicUser, requireAuth, roleForUser, updatePassword } from './auth.js';
 import adminRoutes from './admin.js';
 import catalogRoutes from './catalog.js';
+import productStudioRoutes from './product-studio.js';
 import storefrontRoutes from './storefront.js';
 import orderRoutes from './orders.js';
 import commerceRoutes from './commerce.js';
@@ -57,6 +58,9 @@ const requirePage = (...pageIds) => (req, res, next) => {
 };
 
 // Mounted after requirePage is defined - a const is not hoisted.
+// Product Studio sits under /catalog but has its own page permission, so it is
+// mounted first (its paths never reach the catalog router).
+router.use('/catalog/product-studio', requirePage('product-studio'), productStudioRoutes);
 router.use('/catalog', requirePage('catalogue', 'webstock', 'subproducts', 'flavours'), catalogRoutes);
 router.use('/commerce', requirePage('orders'), commerceRoutes);
 
@@ -76,7 +80,7 @@ router.get('/sales-insights', requirePage('dashboard'), wrap(async (req, res) =>
   if (/^\d{4}-\d{2}/.test(period)) period = period.slice(0, 7);
   const shop = typeof req.query.shop === 'string' ? req.query.shop.trim() : 'all';
   if (!/^\d{4}-\d{2}$/.test(period)) return res.status(400).json({ error: 'Invalid period: expected YYYY-MM' });
-  if (!SHOPS.includes(shop)) return res.status(400).json({ error: `Invalid shop: expected one of ${SHOPS.join(', ')}` });
+  if (!shop || shop.length > 30) return res.status(400).json({ error: 'Invalid shop: expected a branch code' });
 
   const [year, month] = period.split('-').map(Number);
   if (year < 2000 || year > 2100 || month < 1 || month > 12) {
@@ -214,7 +218,7 @@ const SHARED_NUMBER_ORDERS = 50;
 
 router.get('/customer-insights', requirePage('customers'), wrap(async (req, res) => {
   const shop = typeof req.query.shop === 'string' ? req.query.shop.trim() : 'all';
-  if (!SHOPS.includes(shop)) return res.status(400).json({ error: `Invalid shop: expected one of ${SHOPS.join(', ')}` });
+  if (!shop || shop.length > 30) return res.status(400).json({ error: 'Invalid shop: expected a branch code' });
 
   const sort = typeof req.query.sort === 'string' ? req.query.sort.trim() : 'orders';
   if (!Object.hasOwn(CUSTOMER_SORTS, sort)) {
@@ -345,9 +349,14 @@ const PARAMS = {
   },
   // A single day (YYYY-MM-DD); empty means "today" in Sri Lanka time, resolved in SQL.
   date: (request, raw) => dateParam(request, 'date', raw),
+  // 'all' or any branch code as stored in dbo.Invoice.branch. Not restricted to a
+  // fixed list: a sale invoiced from a location other than the two malls (e.g. a
+  // transfer destination used for website orders) must still be filterable.
+  // This is a bound SQL parameter, not interpolated, so an unknown value is safe
+  // and simply matches zero rows.
   shop: (request, raw) => {
     const value = raw || 'all';
-    if (!SHOPS.includes(value)) return `expected one of ${SHOPS.join(', ')}`;
+    if (value.length > 30) return 'expected a branch code';
     request.input('shop', sql.VarChar(30), value);
   },
   category: (request, raw) => {
@@ -360,9 +369,6 @@ const PARAMS = {
     request.input('top', sql.Int, top);
   },
 };
-
-// Branch codes as stored in dbo.Invoice.branch ('all' = no filter).
-const SHOPS = ['all', 'HCM', 'One_Galle_Face'];
 
 function dateParam(request, name, raw) {
   if (raw === null || (raw && !DATE_RE.test(raw))) return 'expected YYYY-MM-DD';

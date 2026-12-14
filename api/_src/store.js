@@ -104,6 +104,57 @@ const SCHEMA = [
     PRIMARY KEY (item_code, flavour_id, location)
   )`,
   'CREATE INDEX IF NOT EXISTS product_variants_location_idx ON product_variants (location, qty)',
+  // ---- Product Studio (Shopify-style editor) --------------------------------
+  // The Studio reuses website_products + product_merchandising for the shared
+  // product content (title/brand/category/description + benefits/ingredients/
+  // usage/warnings + the cover image_url). These three tables hold what the
+  // Studio adds on top: the editor configuration, the uploaded photo gallery,
+  // and the sellable Options (flavour x weight). They write ONLY to the app
+  // database - never to the POS - exactly like product_variants above.
+  `CREATE TABLE IF NOT EXISTS product_studio (
+    item_code        TEXT PRIMARY KEY,
+    variant_type     TEXT NOT NULL DEFAULT 'flavour' CHECK (variant_type IN ('flavour','weight','both')),
+    flavour_options  TEXT NOT NULL DEFAULT '[]',   -- JSON array of flavour names the product sells
+    weight_options   TEXT NOT NULL DEFAULT '[]',   -- JSON array of weight labels the product sells
+    cover_image_id   TEXT,                         -- product_images.id chosen as the cover
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  // One row per uploaded photo. `url` is the public Vercel Blob URL; `pathname`
+  // is kept so a photo can be deleted from Blob later. `scope` + flavour/weight
+  // drive the storefront fallback (exact combo -> flavour -> weight -> cover).
+  `CREATE TABLE IF NOT EXISTS product_images (
+    id          TEXT PRIMARY KEY,
+    item_code   TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    pathname    TEXT,
+    name        TEXT,
+    scope       TEXT NOT NULL DEFAULT 'cover' CHECK (scope IN ('cover','flavour','weight','combo')),
+    flavour     TEXT,
+    weight      TEXT,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  'CREATE INDEX IF NOT EXISTS product_images_item_idx ON product_images (item_code, sort_order)',
+  // The sellable Options. Each is a (flavour, weight) the staff said they sell,
+  // with its own stock allocation, optional price override (null = POS price),
+  // chosen photo (null = auto fallback) and web visibility. qty here is the
+  // Studio's total allocation; the per-location split that orders reserve
+  // against stays in product_variants and is reconciled in the order build.
+  `CREATE TABLE IF NOT EXISTS product_options (
+    id          TEXT PRIMARY KEY,
+    item_code   TEXT NOT NULL,
+    flavour     TEXT NOT NULL DEFAULT '',
+    weight      TEXT NOT NULL DEFAULT '',
+    sku         TEXT,
+    qty         INTEGER NOT NULL DEFAULT 0 CHECK (qty >= 0),
+    price       REAL CHECK (price IS NULL OR price >= 0),
+    image_id    TEXT,
+    visible     INTEGER NOT NULL DEFAULT 1,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (item_code, flavour, weight)
+  )`,
+  'CREATE INDEX IF NOT EXISTS product_options_item_idx ON product_options (item_code, sort_order)',
   `CREATE TABLE IF NOT EXISTS customers (
     id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
     phone TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -173,7 +224,7 @@ export async function batch(statements) {
 }
 
 // SQLite has no boolean type; turn these 0/1 columns back into true/false for JSON.
-const BOOLEAN_COLUMNS = ['active', 'visible_on_web', 'suspended', 'must_change_password'];
+const BOOLEAN_COLUMNS = ['active', 'visible_on_web', 'visible', 'suspended', 'must_change_password'];
 export function toRow(row) {
   if (!row) return row;
   const out = { ...row };
