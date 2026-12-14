@@ -20,6 +20,7 @@ export const PAGES = [
   { id: 'dashboard', label: 'Dashboard', group: 'Dashboard' },
   { id: 'orders', label: 'Orders', group: 'Commerce' },
   { id: 'today', label: "Today's sales", group: 'Sales' },
+  { id: 'product-studio', label: 'Products (new)', group: 'Products', note: 'Shopify-style product editor (prototype)' },
   { id: 'items', label: 'Items & prices', group: 'Products', note: 'Shows cost prices and margins' },
   { id: 'catalogue', label: 'Website catalogue', group: 'Products', note: 'Website content, categories and sizes' },
   { id: 'stock', label: 'Stock by location', group: 'Products' },
@@ -41,8 +42,8 @@ export const EDITABLE_ROLES = ['admin', 'manager', 'viewer'];
 
 /** Applied when the matrix has never been saved, tiered by how sensitive each page is. */
 export const DEFAULTS = {
-  admin: ['dashboard', 'orders', 'today', 'items', 'catalogue', 'stock', 'webstock', 'subproducts', 'flavours', 'transfers', 'customers', 'discounts', 'content', 'store-settings'],
-  manager: ['dashboard', 'orders', 'today', 'catalogue', 'stock', 'webstock', 'subproducts', 'flavours', 'transfers', 'customers'],
+  admin: ['dashboard', 'orders', 'today', 'product-studio', 'items', 'catalogue', 'stock', 'webstock', 'subproducts', 'flavours', 'transfers', 'customers', 'discounts', 'content', 'store-settings'],
+  manager: ['dashboard', 'orders', 'today', 'product-studio', 'catalogue', 'stock', 'webstock', 'subproducts', 'flavours', 'transfers', 'customers'],
   viewer: ['dashboard', 'today'],
 };
 

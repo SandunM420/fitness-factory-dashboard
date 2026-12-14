@@ -9,6 +9,7 @@ import FlavoursPage from './FlavoursPage.jsx';
 import SubProductsPage from './SubProductsPage.jsx';
 import CommercePlaceholderPage from './CommercePlaceholderPage.jsx';
 import WebsiteCataloguePage from './WebsiteCataloguePage.jsx';
+import ProductStudioPage from './ProductStudioPage.jsx';
 import OrdersPage from './OrdersPage.jsx';
 
 /**
@@ -55,6 +56,13 @@ export const MENU = [
     label: 'Products',
     icon: 'box',
     children: [
+      {
+        id: 'product-studio',
+        label: 'Products (new)',
+        title: 'Products',
+        subtitle: 'Shopify-style: add a product, upload photos and build variants in one place',
+        element: <ProductStudioPage />,
+      },
       {
         id: 'catalogue',
         label: 'Website catalogue',
