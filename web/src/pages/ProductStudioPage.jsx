@@ -32,6 +32,41 @@ import { notify } from '../notify.js';
 
 const statusColor = { draft: 'gray', active: 'green', archived: 'orange' };
 const STORE_KEY = 'ff.product-studio.drafts.v1';
+
+/* Sample catalogue used only when the live /catalog/products call fails — e.g.
+ * on a preview deployment with no database wired. It keeps this prototype fully
+ * explorable without ever connecting to production data. The real page uses the
+ * live payload whenever it is available. */
+const SAMPLE_DATA = {
+  sample: true,
+  websiteCategories: ['Protein', 'Creatine', 'Pre-Workouts', 'Fat Burners', 'Recovery', 'Accessories'],
+  sizeUnits: ['g', 'kg', 'lb', 'ml', 'L', 'capsules', 'tablets', 'servings', 'pieces', 'unit'],
+  locations: ['HCM', 'One_Galle_Face', 'Hill_Street', 'Gym_Store'],
+  flavours: [
+    { id: 1, name: 'Chocolate', code: 'CHOC' }, { id: 2, name: 'Vanilla', code: 'VAN' },
+    { id: 3, name: 'Strawberry', code: 'STRW' }, { id: 4, name: 'Cookies & Cream', code: 'CC' },
+  ],
+  products: [
+    {
+      itemCode: 'PRT060', itemName: 'Gold Standard Whey', price: 24500, cost: 18000,
+      pos: { HCM: 20, One_Galle_Face: 15, Hill_Street: 10, Gym_Store: 0 },
+      website: { title: 'Gold Standard 100% Whey', brand: 'Optimum Nutrition', category: 'Protein', status: 'active' },
+      variants: [{}, {}], sizes: [{ label: '1 lb' }, { label: '2 lb' }, { label: '5 lb' }],
+    },
+    {
+      itemCode: 'CRE005', itemName: 'Micronised Creatine', price: 8900, cost: 6000,
+      pos: { HCM: 30, One_Galle_Face: 12, Hill_Street: 8, Gym_Store: 5 },
+      website: { title: '', brand: '', category: '', status: 'draft' },
+      variants: [], sizes: [{ label: '250 g' }, { label: '500 g' }],
+    },
+    {
+      itemCode: 'PRE012', itemName: 'Pre-Workout Nitro', price: 11500, cost: 7800,
+      pos: { HCM: 9, One_Galle_Face: 6, Hill_Street: 0, Gym_Store: 0 },
+      website: { title: 'Nitro Pre-Workout', brand: 'Nutrex', category: 'Pre-Workouts', status: 'draft' },
+      variants: [{}], sizes: [{ label: '300 g' }],
+    },
+  ],
+};
 const slug = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 8);
 
 /* localStorage is the prototype's "database": it survives a refresh so Sandun
@@ -384,7 +419,11 @@ export default function ProductStudioPage() {
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
 
-  useEffect(() => { requestJson('/catalog/products').then(setData).catch((e) => setError(e.message)); }, []);
+  useEffect(() => {
+    requestJson('/catalog/products')
+      .then(setData)
+      .catch(() => setData(SAMPLE_DATA)); // preview with no DB — fall back to sample so the UI is still explorable
+  }, []);
 
   const persist = (draft) => {
     const next = { ...draftsRef.current, [draft.itemCode || `new-${Date.now()}`]: draft };
@@ -415,6 +454,7 @@ export default function ProductStudioPage() {
     <Stack gap="lg">
       <Alert color="yellow" variant="light" icon={<IconExclamationCircle size={18} />} title="Prototype preview">
         This is the new Shopify-style Products area for review. Opening a product or adding one lets you try the full add → upload → Options flow. Nothing is saved to the live store yet.
+        {data.sample && ' Showing sample products — the live catalogue isn’t connected on this preview, so you can try the workflow safely without touching real data.'}
       </Alert>
       <Paper>
         <Group justify="space-between" align="end" wrap="wrap">
