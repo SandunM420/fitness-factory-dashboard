@@ -62,11 +62,11 @@ jobs:
             scripts: { start: 'node api/_src/server.js' },
             dependencies: api.dependencies,
           };
-          await writeFile('deploy/package.json', `${JSON.stringify(runtime, null, 2)}\\n`);
+          await writeFile('deploy/package.json', `${JSON.stringify(runtime, null, 2)}\n`);
           NODE
           npm install --prefix deploy --omit=dev --package-lock-only --ignore-scripts
           npm ci --prefix deploy --omit=dev --ignore-scripts
-          printf 'restart\\n' > deploy/tmp/restart.txt
+          printf 'restart\n' > deploy/tmp/restart.txt
 
       - name: Check required deployment settings
         env:
