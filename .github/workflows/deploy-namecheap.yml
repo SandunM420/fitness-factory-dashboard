@@ -23,7 +23,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && inputs.confirm == 'deploy'
     runs-on: ubuntu-latest
-    environment: production
+    environment: FTP_USERNAME
 
     steps:
       - name: Check out production branch
@@ -62,18 +62,18 @@ jobs:
             scripts: { start: 'node api/_src/server.js' },
             dependencies: api.dependencies,
           };
-          await writeFile('deploy/package.json', `${JSON.stringify(runtime, null, 2)}\n`);
+          await writeFile('deploy/package.json', `${JSON.stringify(runtime, null, 2)}\\n`);
           NODE
           npm install --prefix deploy --omit=dev --package-lock-only --ignore-scripts
           npm ci --prefix deploy --omit=dev --ignore-scripts
-          printf 'restart\n' > deploy/tmp/restart.txt
+          printf 'restart\\n' > deploy/tmp/restart.txt
 
       - name: Check required deployment settings
         env:
-          FTP_HOST: ${{ secrets.NAMECHEAP_FTP_HOST }}
-          FTP_USER: ${{ secrets.NAMECHEAP_FTP_USERNAME }}
-          FTP_PASSWORD: ${{ secrets.NAMECHEAP_FTP_PASSWORD }}
-          FTP_REMOTE_DIR: ${{ vars.NAMECHEAP_FTP_REMOTE_DIR }}
+          FTP_HOST: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_REMOTE_DIR: ${{ secrets.FTP_SERVER_DIR }}
         run: |
           missing=0
           for name in FTP_HOST FTP_USER FTP_PASSWORD FTP_REMOTE_DIR; do
@@ -83,20 +83,20 @@ jobs:
             fi
           done
           if [ "$missing" -ne 0 ]; then
-            echo "Configure the matching NAMECHEAP_FTP_* repository secrets and variable."
+            echo "Configure the matching FTP_* secrets in the FTP_USERNAME environment."
             exit 1
           fi
 
       - name: Upload application files over explicit FTPS
         uses: SamKirkland/FTP-Deploy-Action@v4.3.6
         with:
-          server: ${{ secrets.NAMECHEAP_FTP_HOST }}
-          username: ${{ secrets.NAMECHEAP_FTP_USERNAME }}
-          password: ${{ secrets.NAMECHEAP_FTP_PASSWORD }}
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
           protocol: ftps
           port: 21
           local-dir: deploy/
-          server-dir: ${{ vars.NAMECHEAP_FTP_REMOTE_DIR }}
+          server-dir: ${{ secrets.FTP_SERVER_DIR }}
           dangerous-clean-slate: false
           exclude: |
             **/tmp/**
@@ -104,11 +104,11 @@ jobs:
       - name: Restart Passenger after upload completes
         uses: SamKirkland/FTP-Deploy-Action@v4.3.6
         with:
-          server: ${{ secrets.NAMECHEAP_FTP_HOST }}
-          username: ${{ secrets.NAMECHEAP_FTP_USERNAME }}
-          password: ${{ secrets.NAMECHEAP_FTP_PASSWORD }}
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
           protocol: ftps
           port: 21
           local-dir: deploy/tmp/
-          server-dir: ${{ vars.NAMECHEAP_FTP_REMOTE_DIR }}/tmp/
+          server-dir: ${{ secrets.FTP_SERVER_DIR }}/tmp/
           dangerous-clean-slate: false
