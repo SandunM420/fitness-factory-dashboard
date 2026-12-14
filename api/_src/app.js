@@ -13,9 +13,11 @@ const app = express();
 const isProd = process.env.NODE_ENV === 'production';
 
 app.disable('x-powered-by');
-// On Vercel every request arrives through its proxy; trust it so the rate
-// limiter keys on the real client address instead of one shared proxy address.
-if (process.env.VERCEL) app.set('trust proxy', 1);
+// Behind a reverse proxy - Vercel, or LiteSpeed/Passenger on cPanel - the real
+// client address arrives in X-Forwarded-For. Trust one hop so the rate limiter
+// keys on the real client instead of the proxy, and so express-rate-limit does
+// not throw on the forwarded header.
+if (process.env.VERCEL || isProd) app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({
   origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').split(','),
@@ -27,7 +29,10 @@ app.use('/api', routes);
 
 // Self-hosted production (npm start after a build): serve the React app from
 // the same origin. On Vercel the static files are served by Vercel itself.
-const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+// The cPanel release packages the combined storefront/admin build at the
+// application root as dist/. Keep this relative to api/_src so the same
+// package works regardless of the account's absolute home directory.
+const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 if (!process.env.VERCEL && existsSync(webDist)) {
   app.use(express.static(webDist));
   app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
