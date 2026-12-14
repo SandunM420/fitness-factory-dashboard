@@ -64,8 +64,9 @@ jobs:
           };
           await writeFile('deploy/package.json', `${JSON.stringify(runtime, null, 2)}\n`);
           NODE
+          # Produce a lockfile only (no node_modules). Dependencies are
+          # installed on the Namecheap server, not shipped over FTP.
           npm install --prefix deploy --omit=dev --package-lock-only --ignore-scripts
-          npm ci --prefix deploy --omit=dev --ignore-scripts
           printf 'restart\n' > deploy/tmp/restart.txt
 
       - name: Check required deployment settings
@@ -110,8 +111,13 @@ jobs:
           local-dir: deploy/
           server-dir: ${{ steps.ftp-path.outputs.server_dir }}
           dangerous-clean-slate: false
+          log-level: minimal
+          timeout: 120000
           exclude: |
             **/tmp/**
+            **/node_modules/**
+            **/.git*
+            **/.git*/**
 
       - name: Restart Passenger after upload completes
         uses: SamKirkland/FTP-Deploy-Action@v4.3.6
@@ -124,3 +130,4 @@ jobs:
           local-dir: deploy/tmp/
           server-dir: ${{ steps.ftp-path.outputs.server_dir }}tmp/
           dangerous-clean-slate: false
+          log-level: minimal
