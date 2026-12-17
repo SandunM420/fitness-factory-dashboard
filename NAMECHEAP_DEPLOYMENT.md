@@ -12,9 +12,12 @@ environment secrets:
 - `FTP_SERVER` — Namecheap FTPS hostname
 - `FTP_USERNAME` — FTP account username
 - `FTP_PASSWORD` — FTP account password
-- `FTP_SERVER_DIR` — absolute FTP path to the existing cPanel Node.js
-  application root, ending in `/` (the directory that contains `api/`,
-  `dist/`, `package.json`, and `tmp/`).
+
+The dedicated `webdeploy@fitnessfactory.lk` FTP account must be restricted to
+`/home/fitnsynv/fitness-factory-app`, the actual Passenger application root.
+The workflow uploads to `./` within that FTP account. Do not use the absolute
+host path as an FTP path: that creates nested folders inside the FTP jail.
+The former `FTP_SERVER_DIR` secret is no longer used.
 
 Enter the password directly in GitHub's secret form; never commit it to this
 repository. The deploy uses explicit FTPS on port 21.
@@ -31,4 +34,4 @@ repository. The deploy uses explicit FTPS on port 21.
    release bytes. A successful upload alone does not pass this verification.
 
 The workflow does not run on ordinary Git pushes. A manual run succeeds only
-after the four FTP environment secrets above are configured with valid values.
+after the three FTP environment secrets above are configured with valid values.

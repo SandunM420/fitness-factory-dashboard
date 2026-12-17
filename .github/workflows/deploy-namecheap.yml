@@ -83,10 +83,9 @@ jobs:
           FTP_HOST: ${{ secrets.FTP_SERVER }}
           FTP_USER: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-          FTP_REMOTE_DIR: ${{ secrets.FTP_SERVER_DIR }}
         run: |
           missing=0
-          for name in FTP_HOST FTP_USER FTP_PASSWORD FTP_REMOTE_DIR; do
+          for name in FTP_HOST FTP_USER FTP_PASSWORD; do
             if [ -z "${!name}" ]; then
               echo "Missing GitHub Actions setting: $name"
               missing=1
@@ -97,18 +96,6 @@ jobs:
             exit 1
           fi
 
-      - name: Normalize FTP application directory
-        id: ftp-path
-        env:
-          FTP_REMOTE_DIR: ${{ secrets.FTP_SERVER_DIR }}
-        run: |
-          remote_dir="$FTP_REMOTE_DIR"
-          case "$remote_dir" in
-            */) ;;
-            *) remote_dir="${remote_dir}/" ;;
-          esac
-          echo "server_dir=$remote_dir" >> "$GITHUB_OUTPUT"
-
       - name: Upload application files over explicit FTPS
         uses: SamKirkland/FTP-Deploy-Action@v4.3.6
         with:
@@ -118,7 +105,9 @@ jobs:
           protocol: ftps
           port: 21
           local-dir: deploy/
-          server-dir: ${{ steps.ftp-path.outputs.server_dir }}
+          # The dedicated FTP account is jailed to fitness-factory-app.
+          # FTP paths are relative to that jail, not the host filesystem.
+          server-dir: ./
           dangerous-clean-slate: false
           log-level: minimal
           timeout: 120000
@@ -137,7 +126,7 @@ jobs:
           protocol: ftps
           port: 21
           local-dir: deploy/tmp/
-          server-dir: ${{ steps.ftp-path.outputs.server_dir }}tmp/
+          server-dir: ./tmp/
           dangerous-clean-slate: false
           log-level: minimal
 
