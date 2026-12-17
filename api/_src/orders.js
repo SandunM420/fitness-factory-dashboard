@@ -2,6 +2,7 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { all, batch, get, now, run } from './store.js';
+import { loadOptions, optionId, sellingPrice } from './options.js';
 
 const router = Router();
 const wrap = (fn) => (req, res, next) => fn(req, res).catch(next);
@@ -38,16 +39,35 @@ router.post('/checkout', checkoutLimit, wrap(async (req, res) => {
   const lines = Array.isArray(req.body?.lines) ? req.body.lines.slice(0, 30) : [];
   if (!name || !emailPattern.test(email) || !phonePattern.test(phone) || !address || !city) return res.status(400).json({ error: 'Enter valid contact and Sri Lankan delivery details.' });
   if (!['card', 'koko'].includes(paymentMethod)) return res.status(400).json({ error: 'Choose Visa/Mastercard or Koko.' });
+  // Checked on the server, not just in the form: a payment dispute turns on
+  // whether the customer accepted the terms, so the order must not exist
+  // without that acceptance recorded against it.
+  if (req.body?.acceptedTerms !== true) return res.status(400).json({ error: 'Please accept the Terms & Conditions and Refund Policy to continue.' });
   if (!lines.length) return res.status(400).json({ error: 'Your bag is empty.' });
 
   const normalized = lines.map((line) => ({ itemCode: clean(line?.itemCode, 40), sizeId: Number(line?.sizeId) || null, flavourId: Number(line?.flavourId) || null, quantity: Math.trunc(Number(line?.quantity)) }));
   if (normalized.some((line) => !line.itemCode || !line.flavourId || line.quantity < 1 || line.quantity > 10)) return res.status(400).json({ error: 'One or more bag selections are invalid.' });
   const codes = [...new Set(normalized.map((line) => line.itemCode))];
   const products = await all(`SELECT p.item_code, p.title, p.status, s.id size_id, s.label size_label, s.active size_active
-    FROM website_products p LEFT JOIN product_sizes s ON s.item_code=p.item_code WHERE p.item_code IN (${codes.map(() => '?').join(',')})`, ...codes);
-  const variants = await all(`SELECT v.item_code,v.flavour_id,v.location,v.qty,v.price,f.name flavour_name
-    FROM product_variants v JOIN flavours f ON f.id=v.flavour_id WHERE v.item_code IN (${codes.map(() => '?').join(',')})
-    AND v.active=1 AND v.visible_on_web=1 AND v.qty>0 ORDER BY v.item_code,v.flavour_id,v.price,v.location`, ...codes);
+    FROM products p LEFT JOIN product_sizes s ON s.item_code=p.item_code WHERE p.item_code IN (${codes.map(() => '?').join(',')})`, ...codes);
+  const variants = (await loadOptions(codes))
+    .filter((option) => option.active && option.visible && option.flavour_id)
+    .flatMap((option) => Object.entries(option.stock)
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([location, qty]) => ({
+        item_code: option.item_code,
+        flavour_id: option.flavour_id,
+        location,
+        qty: Number(qty),
+        // What the shopper pays: the sale price when the option is genuinely
+        // discounted, otherwise the normal one. Never read from the request.
+        price: sellingPrice(option),
+        flavour_name: option.flavour_name,
+      })))
+    .sort((a, b) => a.item_code.localeCompare(b.item_code)
+      || a.flavour_id - b.flavour_id
+      || (a.price ?? 0) - (b.price ?? 0)
+      || a.location.localeCompare(b.location));
   const items = [];
   const reservations = [];
   for (const line of normalized) {
@@ -70,13 +90,13 @@ router.post('/checkout', checkoutLimit, wrap(async (req, res) => {
   const statements = customer
     ? [{ sql: 'UPDATE customers SET name=?,phone=?,updated_at=? WHERE id=?', args: [name, phone, created, customerId] }]
     : [{ sql: 'INSERT INTO customers(id,email,name,phone,created_at,updated_at) VALUES(?,?,?,?,?,?)', args: [customerId, email, name, phone, created, created] }];
-  statements.push({ sql: `INSERT INTO orders(id,order_number,customer_id,status,payment_method,subtotal,delivery_fee,total,delivery_name,delivery_phone,delivery_address,delivery_city,notes,created_at,updated_at)
-    VALUES(?,?,?,'pending_payment',?,?,?,?,?,?,?,?,?,?,?)`, args: [id, orderNumber, customerId, paymentMethod, subtotal, 0, subtotal, name, phone, address, city, notes || null, created, created] });
+  statements.push({ sql: `INSERT INTO orders(id,order_number,customer_id,status,payment_method,subtotal,delivery_fee,total,delivery_name,delivery_phone,delivery_address,delivery_city,notes,terms_accepted_at,created_at,updated_at)
+    VALUES(?,?,?,'pending_payment',?,?,?,?,?,?,?,?,?,?,?,?)`, args: [id, orderNumber, customerId, paymentMethod, subtotal, 0, subtotal, name, phone, address, city, notes || null, created, created, created] });
   for (const item of items) statements.push({ sql: 'INSERT INTO order_items(order_id,item_code,title,size_id,size_label,flavour_id,flavour_name,quantity,unit_price,line_total) VALUES(?,?,?,?,?,?,?,?,?,?)', args: [id,item.itemCode,item.title,item.sizeId,item.sizeLabel,item.flavourId,item.flavourName,item.quantity,item.unitPrice,item.lineTotal] });
   for (const reservation of reservations) {
     // The qty CHECK constraint aborts the entire atomic batch if a concurrent
     // checkout consumed stock after validation, so an unbacked order cannot exist.
-    statements.push({ sql: 'UPDATE product_variants SET qty=qty-?,updated_at=? WHERE item_code=? AND flavour_id=? AND location=?', args: [reservation.take,created,reservation.item_code,reservation.flavour_id,reservation.location] });
+    statements.push({ sql: 'UPDATE option_stock SET qty=qty-?,updated_at=? WHERE option_id=? AND location=?', args: [reservation.take,created,optionId(reservation.item_code,reservation.flavour_id,null),reservation.location] });
     statements.push({ sql: 'INSERT INTO order_reservations(order_id,item_code,flavour_id,location,quantity) VALUES(?,?,?,?,?)', args: [id,reservation.item_code,reservation.flavour_id,reservation.location,reservation.take] });
   }
   await batch(statements);

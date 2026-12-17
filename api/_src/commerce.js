@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { all, batch, get, now, run } from './store.js';
+import { optionId } from './options.js';
 
 const router = Router();
 const wrap = (fn) => (req, res, next) => fn(req, res).catch(next);
@@ -26,7 +27,8 @@ router.patch('/orders/:id/status', wrap(async (req, res) => {
   if (req.body.status === 'cancelled') {
     const reservations = await all('SELECT * FROM order_reservations WHERE order_id=?', req.params.id);
     await batch([
-      ...reservations.map((item) => ({ sql: 'UPDATE product_variants SET qty=qty+?,updated_at=? WHERE item_code=? AND flavour_id=? AND location=?', args: [item.quantity,changedAt,item.item_code,item.flavour_id,item.location] })),
+      // Cancelling puts the reserved units back on the option's shelf.
+      ...reservations.map((item) => ({ sql: 'UPDATE option_stock SET qty=qty+?,updated_at=? WHERE option_id=? AND location=?', args: [item.quantity,changedAt,optionId(item.item_code,item.flavour_id,null),item.location] })),
       { sql: 'UPDATE orders SET status=?,updated_at=? WHERE id=?', args: ['cancelled', changedAt, req.params.id] },
       { sql: 'DELETE FROM order_reservations WHERE order_id=?', args: [req.params.id] },
     ]);

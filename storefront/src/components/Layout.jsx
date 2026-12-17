@@ -8,7 +8,9 @@ export default function Layout({ children, theme, setTheme, cartCount }) {
     <a className="skip-link" href="#main">Skip to content</a>
     <div className="announcement">Islandwide delivery <span /> Authentic products <span /> Secure checkout</div>
     <header className="header">
-      <Link className="logo" href="/"><b>FITNESS</b><i>FACTORY</i></Link>
+      <Link className="logo" href="/" aria-label="Fitness Factory — home">
+        <img src="/brand/logo.png" alt="Fitness Factory" width="1425" height="488" />
+      </Link>
       <button className="icon-button menu-button" type="button" aria-expanded={open} aria-controls="site-nav" onClick={() => setOpen(!open)}><span className="sr-only">Menu</span>☰</button>
       <nav id="site-nav" className={open ? 'nav open' : 'nav'} aria-label="Main navigation">
         <Link href="/products" onClick={() => setOpen(false)}>All Products</Link>
@@ -23,10 +25,10 @@ export default function Layout({ children, theme, setTheme, cartCount }) {
     </header>
     <main id="main" tabIndex="-1">{children}</main>
     <footer className="footer">
-      <div><Link className="logo" href="/"><b>FITNESS</b><i>FACTORY</i></Link><p>Premium sports nutrition and training essentials, selected for Sri Lanka.</p></div>
+      <div><Link className="logo" href="/" aria-label="Fitness Factory — home"><img src="/brand/logo.png" alt="Fitness Factory" width="1425" height="488" /></Link><p>Premium sports nutrition and training essentials, selected for Sri Lanka.</p></div>
       <div><h2>Shop</h2><Link href="/products">All products</Link>{categories.slice(0, 4).map((c) => <Link key={c.slug} href={`/category/${c.slug}`}>{c.name}</Link>)}</div>
-      <div><h2>Help</h2><Link href="/contact">Contact</Link><Link href="/faq">FAQ</Link><Link href="/delivery">Delivery</Link><Link href="/returns">Returns</Link></div>
-      <div><h2>Legal</h2><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><p>Visa · Mastercard · Koko</p></div>
+      <div><h2>Help</h2><Link href="/contact">Contact</Link><Link href="/faq">FAQ</Link><Link href="/delivery">Delivery</Link></div>
+      <div><h2>Legal</h2><Link href="/returns">Refund Policy</Link><Link href="/privacy">Privacy Policy</Link><Link href="/terms">Terms &amp; Conditions</Link><p>Visa · Mastercard · Koko</p></div>
       <small>© {new Date().getFullYear()} Fitness Factory. All rights reserved.</small>
     </footer>
   </div>;

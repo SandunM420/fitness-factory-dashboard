@@ -4,12 +4,9 @@ import SchemaExplorer from '../components/SchemaExplorer.jsx';
 import ItemPricesPage from './ItemPricesPage.jsx';
 import StockByLocationPage from './StockByLocationPage.jsx';
 import UsersPage from './UsersPage.jsx';
-import WebsiteStockPage from './WebsiteStockPage.jsx';
 import FlavoursPage from './FlavoursPage.jsx';
-import SubProductsPage from './SubProductsPage.jsx';
 import CommercePlaceholderPage from './CommercePlaceholderPage.jsx';
-import WebsiteCataloguePage from './WebsiteCataloguePage.jsx';
-import ProductStudioPage from './ProductStudioPage.jsx';
+import ProductsPage from './ProductsPage.jsx';
 import OrdersPage from './OrdersPage.jsx';
 
 /**
@@ -57,18 +54,14 @@ export const MENU = [
     icon: 'box',
     children: [
       {
+        // Keeps the 'product-studio' permission id: this one page now hosts the
+        // catalogue, stock and options editors as tabs, each still gated by its
+        // own id ('catalogue', 'webstock', 'subproducts') inside the page.
         id: 'product-studio',
-        label: 'Products (new)',
+        label: 'Products',
         title: 'Products',
-        subtitle: 'Shopify-style: add a product, upload photos and build variants in one place',
-        element: <ProductStudioPage />,
-      },
-      {
-        id: 'catalogue',
-        label: 'Website catalogue',
-        title: 'Website catalogue',
-        subtitle: 'Storefront content, approved categories and size/weight definitions',
-        element: <WebsiteCataloguePage />,
+        subtitle: 'Website content, photos, Options and the stock behind them',
+        element: <ProductsPage />,
       },
       {
         id: 'items',
@@ -83,20 +76,6 @@ export const MENU = [
         title: 'Stock by location',
         subtitle: 'Quantities held at each location',
         element: <StockByLocationPage />,
-      },
-      {
-        id: 'webstock',
-        label: 'Website stock',
-        title: 'Website stock',
-        subtitle: 'Split the POS stock of each product into flavours, per location',
-        element: <WebsiteStockPage />,
-      },
-      {
-        id: 'subproducts',
-        label: 'Sub-products',
-        title: 'Sub-products',
-        subtitle: 'Every flavour created, across all products and locations',
-        element: <SubProductsPage />,
       },
       {
         id: 'flavours',

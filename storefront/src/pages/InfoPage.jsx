@@ -1,9 +1,36 @@
-const content = {
-  contact: ['Contact us', 'Need product or order help?', 'Call or message the Fitness Factory team during store hours. Online contact details will be published before launch.'],
-  faq: ['Frequently asked questions', 'Clear answers before you order.', 'Find help with product selection, payments, delivery and returns. Full answers will be finalised with the store policies before launch.'],
-  delivery: ['Delivery', 'Islandwide delivery in Sri Lanka.', 'Delivery timing, charges and service areas are being finalised. The confirmed policy will appear here before checkout is enabled.'],
-  returns: ['Returns', 'A fair, clear returns process.', 'Return eligibility and time limits are being finalised. Sealed consumable products may require special conditions for hygiene and safety.'],
-  privacy: ['Privacy', 'Your data deserves careful handling.', 'The final policy will explain what customer data is collected, why it is needed, how long it is retained and how to request access or deletion.'],
-  terms: ['Terms and conditions', 'Simple terms for shopping with us.', 'Final sales, payment, fulfilment and website terms will be published before customer orders are accepted.'],
-};
-export default function InfoPage({ type }) { const [title, lead, body] = content[type] || content.faq; return <section className="page section-pad narrow"><p className="eyebrow">Support</p><h1>{title}</h1><h2>{lead}</h2><p>{body}</p><div className="policy-note"><b>Pre-launch policy notice</b><p>This page is intentionally marked as provisional so placeholder terms cannot be mistaken for the store’s final legal or delivery policy.</p></div></section>; }
+import Link from '../components/Link.jsx';
+import { policies } from '../content/policies.js';
+import { business } from '../business.js';
+
+// Renders a published policy document. Nothing here warns about unfinished
+// details on purpose: customers should never see build notes. The guard is in
+// scripts/assemble-build.mjs, which refuses to assemble a deployable site
+// while any detail in business.js is still a placeholder.
+export default function InfoPage({ type }) {
+  const doc = policies[type] || policies.faq;
+  return (
+    <section className="page section-pad narrow policy-page">
+      <p className="eyebrow">{type === 'faq' || type === 'contact' ? 'Support' : 'Legal'}</p>
+      <h1>{doc.title}</h1>
+      <h2>{doc.lead}</h2>
+      <p className="policy-updated">Last updated {business.lastUpdated}</p>
+
+      {doc.sections.map((section) => (
+        <section className="policy-section" key={section.heading}>
+          <h3>{section.heading}</h3>
+          {section.body.map((block, index) => (block.type === 'ul'
+            ? <ul key={index}>{block.items.map((item) => <li key={item}>{item}</li>)}</ul>
+            : <p key={index}>{block.text}</p>))}
+        </section>
+      ))}
+
+      <nav className="policy-links" aria-label="Other policies">
+        <Link href="/returns">Refund &amp; Returns Policy</Link>
+        <Link href="/privacy">Privacy Policy</Link>
+        <Link href="/terms">Terms &amp; Conditions</Link>
+        <Link href="/delivery">Delivery</Link>
+        <Link href="/contact">Contact</Link>
+      </nav>
+    </section>
+  );
+}

@@ -5,15 +5,18 @@
 // of the POS per-location total. Nothing in this file ever writes to SQL Server.
 import { Router } from 'express';
 import { getPool, sql } from './db.js';
-import { all, get, run, toRow, now } from './store.js';
+import { all, get, run, toRow, now, lookups } from './store.js';
+import {
+  asVariantRows, countOptionsUsingFlavour, findOption, loadOptions,
+  removeOptionStock, upsertOption,
+} from './options.js';
 
 const router = Router();
 
-// dbo.Stock column names, and the only values product_variants.location accepts.
-const LOCATIONS = ['HCM', 'One_Galle_Face', 'Hill_Street', 'Gym_Store'];
-const WEB_CATEGORIES = ['Protein', 'Creatine', 'Pre-Workouts', 'Fat Burners', 'Recovery', 'Accessories'];
+// Locations, website categories and size units used to be hardcoded here and in
+// six other places. They now come from the locations / categories / units
+// tables via lookups(), which is cached, so adding a shop is a row insert.
 const PRODUCT_STATUSES = ['draft', 'active', 'archived'];
-const SIZE_UNITS = ['g', 'kg', 'lb', 'ml', 'L', 'capsules', 'tablets', 'servings', 'pieces', 'unit'];
 const wrap = (fn) => (req, res, next) => fn(req, res).catch(next);
 
 // SQLite constraint failures worth translating into something a manager can act on.
@@ -61,7 +64,8 @@ router.patch('/products/:itemCode', wrap(async (req, res) => {
   const warnings = cleanText(req.body?.warnings, 4000) || null;
   const category = req.body?.category ? cleanText(req.body.category, 40) : null;
   const status = cleanText(req.body?.status || 'draft', 20).toLowerCase();
-  if (category && !WEB_CATEGORIES.includes(category)) return res.status(400).json({ error: 'Pick an approved website category' });
+  const { categoryNames } = await lookups();
+  if (category && !categoryNames.includes(category)) return res.status(400).json({ error: 'Pick an approved website category' });
   if (!PRODUCT_STATUSES.includes(status)) return res.status(400).json({ error: 'Invalid product status' });
   if (imageUrl && !/^https:\/\//i.test(imageUrl) && !imageUrl.startsWith('/')) {
     return res.status(400).json({ error: 'Image must use HTTPS or a local / path' });
@@ -72,31 +76,33 @@ router.patch('/products/:itemCode', wrap(async (req, res) => {
     if (!count) return res.status(400).json({ error: 'Add at least one active size before publishing this product' });
   }
 
+  const { slugByCategory } = await lookups();
   await run(`
-    INSERT INTO website_products (item_code, title, brand, category, description, status, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO products (item_code, title, brand, category_slug, description, benefits, ingredients,
+      usage, warnings, image_url, status, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (item_code) DO UPDATE SET
-      title = excluded.title, brand = excluded.brand, category = excluded.category,
-      description = excluded.description, status = excluded.status, updated_at = excluded.updated_at`,
-  itemCode, title, brand, category, description, status, now());
-  await run(`INSERT INTO product_merchandising (item_code, image_url, benefits, ingredients, usage, warnings, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (item_code) DO UPDATE SET image_url=excluded.image_url, benefits=excluded.benefits,
-      ingredients=excluded.ingredients, usage=excluded.usage, warnings=excluded.warnings, updated_at=excluded.updated_at`,
-  itemCode, imageUrl, benefits, ingredients, usage, warnings, now());
-  return res.json({ product: { ...toRow(await get('SELECT * FROM website_products WHERE item_code = ?', itemCode)),
-    ...toRow(await get('SELECT image_url, benefits, ingredients, usage, warnings FROM product_merchandising WHERE item_code = ?', itemCode)) } });
+      title = excluded.title, brand = excluded.brand, category_slug = excluded.category_slug,
+      description = excluded.description, benefits = excluded.benefits, ingredients = excluded.ingredients,
+      usage = excluded.usage, warnings = excluded.warnings, image_url = excluded.image_url,
+      status = excluded.status, updated_at = excluded.updated_at`,
+  itemCode, title, brand, category ? (slugByCategory.get(category) ?? null) : null, description,
+  benefits, ingredients, usage, warnings, imageUrl, status, now());
+  // Answer in the shape the editor has always consumed: `category` as its name.
+  const saved = toRow(await get(`SELECT p.*, c.name AS category FROM products p
+    LEFT JOIN categories c ON c.slug = p.category_slug WHERE p.item_code = ?`, itemCode));
+  return res.json({ product: saved });
 }));
 
 const sizeById = async (id) => toRow(await get('SELECT * FROM product_sizes WHERE id = ?', id));
-const sizeInput = (body) => {
+const sizeInput = (body, unitCodes) => {
   const label = cleanText(body?.label, 80);
   const code = cleanText(body?.code, 16).toUpperCase();
   const unit = cleanText(body?.unit || 'unit', 20);
   const value = body?.value === '' || body?.value == null ? null : Number(body.value);
   if (!label) return { error: 'Enter a size label' };
   if (!/^[A-Z0-9]{1,16}$/.test(code)) return { error: 'Size code must be 1-16 letters or numbers' };
-  if (!SIZE_UNITS.includes(unit)) return { error: 'Pick a valid unit' };
+  if (!unitCodes.includes(unit)) return { error: 'Pick a valid unit' };
   if (value !== null && (!Number.isFinite(value) || value <= 0)) return { error: 'Size value must be greater than zero' };
   return { label, code, unit, value, sort_order: Number(body?.sort_order) || 0 };
 };
@@ -104,7 +110,7 @@ const sizeInput = (body) => {
 router.post('/products/:itemCode/sizes', wrap(async (req, res) => {
   const itemCode = cleanText(req.params.itemCode, 40);
   if (!itemCode || !(await productExists(itemCode))) return res.status(404).json({ error: 'POS product not found' });
-  const input = sizeInput(req.body);
+  const input = sizeInput(req.body, (await lookups()).unitCodes);
   if (input.error) return res.status(400).json({ error: input.error });
   const result = await attempt(res, () => run(`
     INSERT INTO product_sizes (item_code, label, value, unit, code, sort_order)
@@ -116,7 +122,7 @@ router.post('/products/:itemCode/sizes', wrap(async (req, res) => {
 router.patch('/sizes/:id', wrap(async (req, res) => {
   const current = await sizeById(req.params.id);
   if (!current) return res.status(404).json({ error: 'Size not found' });
-  const input = sizeInput({ ...current, ...req.body });
+  const input = sizeInput({ ...current, ...req.body }, (await lookups()).unitCodes);
   if (input.error) return res.status(400).json({ error: input.error });
   if (input.code !== current.code) return res.status(400).json({ error: 'A size code cannot be changed once created' });
   const active = req.body?.active === undefined ? current.active : Boolean(req.body.active);
@@ -130,7 +136,7 @@ router.patch('/sizes/:id', wrap(async (req, res) => {
 router.delete('/sizes/:id', wrap(async (req, res) => {
   const current = await sizeById(req.params.id);
   if (!current) return res.status(404).json({ error: 'Size not found' });
-  const product = await get('SELECT status FROM website_products WHERE item_code = ?', current.item_code);
+  const product = await get('SELECT status FROM products WHERE item_code = ?', current.item_code);
   if (product?.status === 'active') {
     const { count } = await get('SELECT COUNT(*) AS count FROM product_sizes WHERE item_code = ? AND active = 1', current.item_code);
     if (current.active && count <= 1) return res.status(409).json({ error: 'An active product must keep at least one active size' });
@@ -190,7 +196,7 @@ router.patch('/flavours/:id', wrap(async (req, res) => {
 // the users first so the refusal says WHY and what to do instead.
 router.delete('/flavours/:id', wrap(async (req, res) => {
   const flavour = await flavourById(req.params.id);
-  const { count } = await get('SELECT COUNT(*) AS count FROM product_variants WHERE flavour_id = ?', req.params.id);
+  const count = await countOptionsUsingFlavour(req.params.id);
 
   if (count > 0) {
     const name = flavour?.name ?? 'That flavour';
@@ -248,18 +254,24 @@ const PRODUCTS_SQL = `
  */
 router.get('/products', wrap(async (req, res) => {
   // The POS and the app database are independent, so ask both at once.
-  const [posRows, variants, flavours, websiteProducts, merchandising, sizes] = await Promise.all([
-    getPool().then((pool) => pool.request().query(PRODUCTS_SQL)).then((r) => r.recordset),
-    all('SELECT * FROM product_variants').then((rows) => rows.map(toRow)),
+  // A POS outage must not blank the Products page: the website catalogue lives
+  // in our own database and is still editable without stock figures. So the POS
+  // read is allowed to fail on its own, and the page is told it did.
+  let posError = null;
+  const [posRows, options, flavours, websiteProducts, sizes, lookup] = await Promise.all([
+    getPool()
+      .then((pool) => pool.request().query(PRODUCTS_SQL))
+      .then((r) => r.recordset)
+      .catch((err) => { posError = err.message; return []; }),
+    loadOptions(),
     all('SELECT * FROM flavours').then((rows) => rows.map(toRow)),
-    all('SELECT * FROM website_products').then((rows) => rows.map(toRow)),
-    all('SELECT * FROM product_merchandising').then((rows) => rows.map(toRow)),
+    all(`SELECT p.*, c.name AS category FROM products p
+         LEFT JOIN categories c ON c.slug = p.category_slug`).then((rows) => rows.map(toRow)),
     all('SELECT * FROM product_sizes ORDER BY item_code, sort_order, label').then((rows) => rows.map(toRow)),
+    lookups(),
   ]);
 
-  const flavourMap = new Map(flavours.map((f) => [f.id, f]));
   const websiteMap = new Map(websiteProducts.map((p) => [p.item_code, p]));
-  const merchandisingMap = new Map(merchandising.map((p) => [p.item_code, p]));
   const byItem = new Map();
   const locations = new Set();
 
@@ -275,30 +287,18 @@ router.get('/products', wrap(async (req, res) => {
         cost: row.cost,
         pos: {},
         variants: [],
-        website: { ...(website ?? { item_code: row.itemCode, title: null, brand: null, category: null, description: null, status: 'draft' }), ...(merchandisingMap.get(row.itemCode) ?? {}) },
+        website: website ?? { item_code: row.itemCode, title: null, brand: null, category: null, description: null, status: 'draft' },
         sizes: sizes.filter((size) => size.item_code === row.itemCode),
       });
     }
     byItem.get(row.itemCode).pos[row.location] = Number(row.qty) || 0;
   }
 
-  for (const variant of variants) {
-    const product = byItem.get(variant.item_code);
-    if (!product) continue; // flavour left behind by a product removed from the POS
-    const flavour = flavourMap.get(variant.flavour_id);
-    product.variants.push({
-      key: `${variant.item_code}|${variant.flavour_id}|${variant.location}`,
-      itemCode: variant.item_code,
-      flavourId: variant.flavour_id,
-      flavour: flavour?.name ?? 'Unknown',
-      variantCode: flavour ? `${variant.item_code}-${flavour.code}` : variant.item_code,
-      location: variant.location,
-      qty: variant.qty,
-      price: variant.price,                       // null = inherits the POS price
-      effectivePrice: variant.price ?? product.price,
-      visibleOnWeb: variant.visible_on_web,
-      active: variant.active,
-    });
+  // One entry per (option x location), the shape the admin grids expect.
+  for (const option of options) {
+    const product = byItem.get(option.item_code);
+    if (!product) continue; // option left behind by a product removed from the POS
+    product.variants.push(...asVariantRows(option, product.price));
   }
 
   // assigned / unassigned per location, so the page can flag what does not add up.
@@ -317,11 +317,13 @@ router.get('/products', wrap(async (req, res) => {
   const products = [...byItem.values()].sort((a, b) => a.itemName.localeCompare(b.itemName));
   res.json({
     products,
+    posUnavailable: posError ? true : undefined,
+    posError: posError ?? undefined,
     locations: [...locations].sort(),
     categories: [...new Set(products.map((p) => p.category))].sort(),
     flavours: flavours.filter((f) => f.active),
-    websiteCategories: WEB_CATEGORIES,
-    sizeUnits: SIZE_UNITS,
+    websiteCategories: lookup.categoryNames,
+    sizeUnits: lookup.unitCodes,
   });
 }));
 
@@ -331,18 +333,23 @@ router.get('/products', wrap(async (req, res) => {
 // are already split into flavours. A sub-product can never claim more than the
 // POS actually has - the split has to add up.
 async function capacity(item_code, location, exceptFlavourId) {
-  // location is validated against LOCATIONS before this runs, so it is one of
-  // four known dbo.Stock column names - never anything a caller supplied.
-  if (!LOCATIONS.includes(location)) throw new Error('Unknown location');
+  // location is validated against the locations table before this runs, so it is
+  // a known dbo.Stock column name - never anything a caller supplied.
+  const { locationCodes } = await lookups();
+  if (!locationCodes.includes(location)) throw new Error('Unknown location');
   const pool = await getPool();
   const result = await pool.request()
     .input('code', sql.VarChar(40), item_code)
     .query(`SELECT ISNULL([${location}], 0) AS qty FROM dbo.Stock WHERE RTRIM(itcode) = @code`);
   const pos = Number(result.recordset[0]?.qty ?? 0);
 
+  // Everything already split into options at this location, optionally
+  // ignoring the one being edited so its own quantity does not block itself.
   const { assigned } = await get(`
-    SELECT COALESCE(SUM(qty), 0) AS assigned FROM product_variants
-    WHERE item_code = ? AND location = ? AND flavour_id IS NOT ?`, item_code, location, exceptFlavourId);
+    SELECT COALESCE(SUM(s.qty), 0) AS assigned
+    FROM option_stock s JOIN product_options o ON o.id = s.option_id
+    WHERE o.item_code = ? AND s.location = ? AND o.flavour_id IS NOT ?`,
+  item_code, location, exceptFlavourId);
 
   return { pos, assigned, free: pos - assigned };
 }
@@ -355,10 +362,26 @@ function priceValue(raw) {
   return price;
 }
 
-const variantByKey = async ({ item_code, flavour_id, location }) => toRow(await get(
-  'SELECT * FROM product_variants WHERE item_code = ? AND flavour_id = ? AND location = ?',
-  item_code, flavour_id, location,
-));
+/**
+ * The old (item_code, flavour_id, location) row, rebuilt from the option and
+ * its stock at that location, so the admin pages keep the payload they expect.
+ * Returns undefined when the option does not exist or holds nothing there.
+ */
+async function variantByKey({ item_code, flavour_id, location }) {
+  const option = await findOption(item_code, flavour_id);
+  if (!option) return undefined;
+  const row = await get('SELECT qty FROM option_stock WHERE option_id = ? AND location = ?',
+    option.id, location);
+  if (!row) return undefined;
+  return {
+    item_code, flavour_id, location,
+    qty: row.qty,
+    price: option.price,
+    visible_on_web: Boolean(option.visible),
+    active: Boolean(option.active),
+    updated_at: option.updated_at,
+  };
+}
 
 router.post('/variants', wrap(async (req, res) => {
   const item_code = String(req.body?.item_code ?? '').trim();
@@ -368,7 +391,7 @@ router.post('/variants', wrap(async (req, res) => {
 
   if (!item_code) return res.status(400).json({ error: 'Missing product' });
   if (!Number.isInteger(flavour_id)) return res.status(400).json({ error: 'Pick a flavour' });
-  if (!LOCATIONS.includes(location)) return res.status(400).json({ error: 'Pick a location' });
+  if (!(await lookups()).locationCodes.includes(location)) return res.status(400).json({ error: 'Pick a location' });
   if (!Number.isInteger(qty) || qty < 0) return res.status(400).json({ error: 'Quantity must be 0 or more' });
   const price = priceValue(req.body?.price);
   if (price === undefined) return res.status(400).json({ error: 'Price must be 0 or more' });
@@ -386,20 +409,24 @@ router.post('/variants', wrap(async (req, res) => {
     return res.status(400).json({ error: 'That flavour already exists for this product and location' });
   }
   const visible = req.body?.visible_on_web === undefined ? true : Boolean(req.body.visible_on_web);
-  const result = await attempt(res, () => run(`
-    INSERT INTO product_variants (item_code, flavour_id, location, qty, price, visible_on_web)
-    VALUES (?, ?, ?, ?, ?, ?)`, item_code, flavour_id, location, qty, price, visible ? 1 : 0));
+  // The option may already exist for another shop; this adds its stock here.
+  const flavour = await flavourById(flavour_id);
+  const result = await attempt(res, () => upsertOption({
+    itemCode: item_code, flavourId: flavour_id, location, qty, price, visible, active: true,
+    sku: flavour ? `${item_code}-${flavour.code}` : item_code,
+  }));
   if (!result) return;
   return res.status(201).json({ variant: await variantByKey({ item_code, flavour_id, location }) });
 }));
 
 // A variant is addressed by its primary key (item_code, flavour_id, location),
 // so the three parts come in as query params rather than a single id.
-function variantKey(req, res) {
+async function variantKey(req, res) {
   const item_code = String(req.query.item_code ?? '').trim();
   const flavour_id = Number(req.query.flavour_id);
   const location = String(req.query.location ?? '').trim();
-  if (!item_code || !Number.isInteger(flavour_id) || !LOCATIONS.includes(location)) {
+  const { locationCodes } = await lookups();
+  if (!item_code || !Number.isInteger(flavour_id) || !locationCodes.includes(location)) {
     res.status(400).json({ error: 'Missing product, flavour or location' });
     return null;
   }
@@ -421,7 +448,7 @@ router.patch('/variants', wrap(async (req, res) => {
     patch.price = price;
   }
 
-  const key = variantKey(req, res);
+  const key = await variantKey(req, res);
   if (!key) return;
   if (!(await variantByKey(key))) return res.status(404).json({ error: 'Not found' });
 
@@ -436,23 +463,28 @@ router.patch('/variants', wrap(async (req, res) => {
     }
   }
 
-  // Column names come from the fixed keys above, never from the request.
-  const columns = Object.keys(patch);
-  const result = await attempt(res, () => run(`
-    UPDATE product_variants SET ${columns.map((c) => `${c} = ?`).join(', ')}
-    WHERE item_code = ? AND flavour_id = ? AND location = ?`,
-    ...columns.map((c) => patch[c]), key.item_code, key.flavour_id, key.location));
+  // Only the fields actually sent change; the rest keep the option's values.
+  // Note price / visibility / active belong to the OPTION, so editing them here
+  // applies to every shop that stocks this flavour - see options.js.
+  const current = await variantByKey(key);
+  const result = await attempt(res, () => upsertOption({
+    itemCode: key.item_code,
+    flavourId: key.flavour_id,
+    location: key.location,
+    qty: patch.qty === undefined ? current.qty : patch.qty,
+    price: patch.price === undefined ? current.price : patch.price,
+    visible: patch.visible_on_web === undefined ? current.visible_on_web : Boolean(patch.visible_on_web),
+    active: patch.active === undefined ? current.active : Boolean(patch.active),
+  }));
   if (!result) return;
   return res.json({ variant: await variantByKey(key) });
 }));
 
 router.delete('/variants', wrap(async (req, res) => {
-  const key = variantKey(req, res);
+  const key = await variantKey(req, res);
   if (!key) return;
-  const result = await attempt(res, () => run(
-    'DELETE FROM product_variants WHERE item_code = ? AND flavour_id = ? AND location = ?',
-    key.item_code, key.flavour_id, key.location,
-  ));
+  // Drops this shop's stock; the option itself goes only when no shop holds it.
+  const result = await attempt(res, () => removeOptionStock(key.item_code, key.flavour_id, key.location));
   if (!result) return;
   return res.status(204).end();
 }));

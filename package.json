@@ -9,6 +9,8 @@
     "catalogue:demo:dry-run": "node scripts/seed-demo-products.mjs",
     "catalogue:demo:apply": "node scripts/seed-demo-products.mjs --apply",
     "catalogue:demo:remove": "node scripts/seed-demo-products.mjs --remove",
+    "catalogue:normalise:dry-run": "node scripts/normalise-catalogue.mjs",
+    "catalogue:normalise:apply": "node scripts/normalise-catalogue.mjs --apply",
     "start": "npm start --prefix api"
   },
   "devDependencies": {

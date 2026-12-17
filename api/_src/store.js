@@ -140,7 +140,7 @@ const SCHEMA = [
   // chosen photo (null = auto fallback) and web visibility. qty here is the
   // Studio's total allocation; the per-location split that orders reserve
   // against stays in product_variants and is reconciled in the order build.
-  `CREATE TABLE IF NOT EXISTS product_options (
+  `CREATE TABLE IF NOT EXISTS product_studio_options (
     id          TEXT PRIMARY KEY,
     item_code   TEXT NOT NULL,
     flavour     TEXT NOT NULL DEFAULT '',
@@ -154,7 +154,96 @@ const SCHEMA = [
     updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     UNIQUE (item_code, flavour, weight)
   )`,
+  'CREATE INDEX IF NOT EXISTS product_studio_options_item_idx ON product_studio_options (item_code, sort_order)',
+  // ---- Normalised catalogue (migration steps 1-3) ---------------------------
+  // Shared vocabularies. Before these existed the same four locations, six
+  // categories and ten units were hardcoded in seven places (two CHECK
+  // constraints, catalog.js, product-studio.js and three frontend files), so
+  // adding a shop meant editing a constraint. They are seeded from LOOKUP_SEED
+  // below and are the only authority from here on.
+  `CREATE TABLE IF NOT EXISTS locations (
+    code        TEXT PRIMARY KEY,              -- dbo.Stock column name, exactly
+    name        TEXT NOT NULL,                 -- 'One Galle Face'
+    colour      TEXT,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    active      INTEGER NOT NULL DEFAULT 1,
+    -- Which shop fulfils website orders. The Studio has no location picker, so
+    -- the stock it allocates lands here. A fact about the business, kept in the
+    -- data rather than hardcoded in whichever module happens to need it.
+    web_default INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS categories (
+    slug        TEXT PRIMARY KEY,              -- 'pre-workouts', matches the storefront
+    name        TEXT NOT NULL UNIQUE,          -- 'Pre-Workouts', what the POS/admin shows
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    active      INTEGER NOT NULL DEFAULT 1
+  )`,
+  `CREATE TABLE IF NOT EXISTS units (
+    code        TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 0
+  )`,
+  // One row per product, replacing the 1:1 split across website_products +
+  // product_merchandising + product_studio. Those three are left in place until
+  // step 5 repoints the storefront and order readers; normalise-catalogue.mjs
+  // keeps this table in sync with them in the meantime.
+  `CREATE TABLE IF NOT EXISTS products (
+    item_code      TEXT PRIMARY KEY,           -- POS Stock.itcode, trimmed. No FK: the parent lives in VinSim.
+    title          TEXT,
+    brand          TEXT,
+    category_slug  TEXT REFERENCES categories(slug),
+    description    TEXT,
+    benefits       TEXT,
+    ingredients    TEXT,
+    usage          TEXT,
+    warnings       TEXT,
+    image_url      TEXT,                       -- cover photo URL
+    cover_image_id TEXT,                       -- product_images.id, when the cover is an uploaded photo
+    variant_type   TEXT NOT NULL DEFAULT 'flavour' CHECK (variant_type IN ('flavour','weight','both')),
+    status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','archived')),
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  // The single sellable-option identity, replacing both product_variants
+  // (flavour x location, no weight) and the old text-keyed Studio options
+  // (now product_studio_options). A surrogate id so option_stock and, later,
+  // order lines can reference it -- and so rows are upserted, never
+  // deleted-and-reinserted the way the Studio does today.
+  `CREATE TABLE IF NOT EXISTS product_options (
+    id          TEXT PRIMARY KEY,
+    item_code   TEXT NOT NULL,
+    flavour_id  INTEGER REFERENCES flavours(id) ON DELETE RESTRICT,
+    size_id     INTEGER REFERENCES product_sizes(id) ON DELETE RESTRICT,
+    sku         TEXT,
+    price       REAL CHECK (price IS NULL OR price >= 0),   -- NULL = inherit the POS price
+    -- The discounted price. NULL = not on sale. It is only honoured when it is
+    -- below price, so lowering price below a forgotten sale ends the sale
+    -- instead of quietly raising what the shopper pays.
+    sale_price  REAL CHECK (sale_price IS NULL OR sale_price >= 0),
+    image_id    TEXT,
+    visible     INTEGER NOT NULL DEFAULT 1,
+    active      INTEGER NOT NULL DEFAULT 1,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  // A plain UNIQUE(item_code, flavour_id, size_id) would NOT work: SQLite treats
+  // NULLs as distinct, so a flavour-only product could take the same identity
+  // twice. COALESCE gives every option exactly one identity.
+  `CREATE UNIQUE INDEX IF NOT EXISTS product_options_identity_idx
+     ON product_options (item_code, COALESCE(flavour_id, -1), COALESCE(size_id, -1))`,
   'CREATE INDEX IF NOT EXISTS product_options_item_idx ON product_options (item_code, sort_order)',
+  // Stock at one grain, in one place. product_variants holds this per
+  // (item, flavour, location) and the Studio held a separate location-less
+  // total; both collapse into this.
+  `CREATE TABLE IF NOT EXISTS option_stock (
+    option_id   TEXT NOT NULL REFERENCES product_options(id) ON DELETE CASCADE,
+    location    TEXT NOT NULL REFERENCES locations(code),
+    qty         INTEGER NOT NULL DEFAULT 0 CHECK (qty >= 0),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (option_id, location)
+  )`,
+  'CREATE INDEX IF NOT EXISTS option_stock_location_idx ON option_stock (location, qty)',
   `CREATE TABLE IF NOT EXISTS customers (
     id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
     phone TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -168,7 +257,12 @@ const SCHEMA = [
     status TEXT NOT NULL DEFAULT 'pending_payment', payment_method TEXT NOT NULL,
     payment_reference TEXT, subtotal REAL NOT NULL, delivery_fee REAL NOT NULL DEFAULT 0, total REAL NOT NULL,
     delivery_name TEXT NOT NULL, delivery_phone TEXT NOT NULL, delivery_address TEXT NOT NULL,
-    delivery_city TEXT NOT NULL, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    delivery_city TEXT NOT NULL, notes TEXT,
+    -- When the customer ticked the Terms & Refund Policy box at checkout. Kept
+    -- because a payment dispute turns on whether the terms were accepted, and
+    -- "the form required it" is not evidence months later.
+    terms_accepted_at TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS order_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -186,9 +280,69 @@ const SCHEMA = [
 
 // Created once per process (one round trip); every query waits for it. A
 // failure (database unreachable) is not cached, so the next request retries.
+// The starting rows for the three vocabulary tables, taken from the constants
+// they replace. INSERT OR IGNORE, so editing a name or adding a shop in the
+// database sticks: this seeds, it does not overwrite.
+const LOOKUP_SEED = [
+  ...[
+    ['HCM', 'HCM', '#3b82f6', 1],
+    ['One_Galle_Face', 'One Galle Face', '#e5e7eb', 2],
+    ['Hill_Street', 'Hill Street', null, 3],
+    ['Gym_Store', 'Gym Store', null, 4],
+  ].map(([code, name, colour, sort]) => ({
+    sql: 'INSERT OR IGNORE INTO locations (code, name, colour, sort_order) VALUES (?, ?, ?, ?)',
+    args: [code, name, colour, sort],
+  })),
+  ...[
+    ['protein', 'Protein', 1], ['creatine', 'Creatine', 2], ['pre-workouts', 'Pre-Workouts', 3],
+    ['fat-burners', 'Fat Burners', 4], ['recovery', 'Recovery', 5], ['accessories', 'Accessories', 6],
+  ].map(([slug, name, sort]) => ({
+    sql: 'INSERT OR IGNORE INTO categories (slug, name, sort_order) VALUES (?, ?, ?)',
+    args: [slug, name, sort],
+  })),
+  ...[
+    ['g', 'grams'], ['kg', 'kilograms'], ['lb', 'pounds'], ['ml', 'millilitres'], ['L', 'litres'],
+    ['capsules', 'capsules'], ['tablets', 'tablets'], ['servings', 'servings'],
+    ['pieces', 'pieces'], ['unit', 'unit'],
+  ].map(([code, name], index) => ({
+    sql: 'INSERT OR IGNORE INTO units (code, name, sort_order) VALUES (?, ?, ?)',
+    args: [code, name, index + 1],
+  })),
+];
+
+// CREATE TABLE IF NOT EXISTS does nothing to a table that already exists, so a
+// column added later needs an explicit ALTER. Each entry is applied only when
+// the column is genuinely missing, which makes this safe to run on every boot.
+const ADD_COLUMNS = [
+  ['locations', 'web_default', 'INTEGER NOT NULL DEFAULT 0'],
+  // CHECK constraints can't be added by ALTER TABLE; the app validates this one.
+  ['product_options', 'sale_price', 'REAL'],
+  ['orders', 'terms_accepted_at', 'TEXT'],
+];
+
+async function addMissingColumns() {
+  for (const [table, column, definition] of ADD_COLUMNS) {
+    const info = await client.execute(`PRAGMA table_info(${table})`);
+    const names = info.rows.map((row) => row[info.columns.indexOf('name')]);
+    if (names.length && !names.includes(column)) {
+      await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+}
+
 let ready;
 const init = () => {
-  ready ??= client.batch(SCHEMA, 'write').catch((error) => { ready = undefined; throw error; });
+  ready ??= client.batch(SCHEMA, 'write')
+    .then(() => addMissingColumns())
+    .then(() => client.batch(LOOKUP_SEED, 'write'))
+    // Exactly one shop fulfils the website. Set only when none is marked yet,
+    // so changing it in the database sticks.
+    .then(() => client.execute({
+      sql: `UPDATE locations SET web_default = 1 WHERE code = ?
+            AND NOT EXISTS (SELECT 1 FROM locations WHERE web_default = 1)`,
+      args: [process.env.WEB_FULFILMENT_LOCATION || 'HCM'],
+    }))
+    .catch((error) => { ready = undefined; throw error; });
   return ready;
 };
 
@@ -233,3 +387,37 @@ export function toRow(row) {
 }
 
 export const now = () => new Date().toISOString();
+
+/* ------------------------------------------------------------------ lookups */
+// locations / categories / units are read on nearly every catalogue request but
+// change about once a year, so they are cached briefly rather than re-queried.
+// TTL instead of a permanent cache: editing a row in the database takes effect
+// within a minute without a redeploy.
+const LOOKUP_TTL_MS = 60_000;
+let lookupCache = { at: 0, value: null };
+
+export async function lookups() {
+  if (lookupCache.value && Date.now() - lookupCache.at < LOOKUP_TTL_MS) return lookupCache.value;
+  const [locations, categories, units] = await Promise.all([
+    all('SELECT code, name, colour, sort_order, active, web_default FROM locations ORDER BY sort_order, code'),
+    all('SELECT slug, name, sort_order, active FROM categories ORDER BY sort_order, name'),
+    all('SELECT code, name FROM units ORDER BY sort_order, code'),
+  ]);
+  const value = {
+    locations: locations.map(toRow),
+    categories: categories.map(toRow),
+    units,
+    locationCodes: locations.filter((l) => l.active).map((l) => l.code),
+    // The shop website stock is allocated to; falls back to the first active one.
+    webLocation: (locations.find((l) => l.web_default) ?? locations.find((l) => l.active))?.code ?? null,
+    categoryNames: categories.filter((c) => c.active).map((c) => c.name),
+    unitCodes: units.map((u) => u.code),
+    slugByCategory: new Map(categories.map((c) => [c.name, c.slug])),
+    categoryBySlug: new Map(categories.map((c) => [c.slug, c.name])),
+  };
+  lookupCache = { at: Date.now(), value };
+  return value;
+}
+
+/** Drop the cache after a write to a lookup table. */
+export const invalidateLookups = () => { lookupCache = { at: 0, value: null }; };

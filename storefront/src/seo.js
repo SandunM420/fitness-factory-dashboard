@@ -11,9 +11,10 @@ const routeCopy = {
   '/contact': ['Contact | Fitness Factory', 'Contact Fitness Factory for product and order support in Sri Lanka.'],
   '/faq': ['Frequently Asked Questions | Fitness Factory', 'Answers about Fitness Factory products, payments, delivery and returns.'],
   '/delivery': ['Delivery | Fitness Factory', 'Fitness Factory delivery information for customers in Sri Lanka.'],
-  '/returns': ['Returns | Fitness Factory', 'Fitness Factory returns information and eligibility guidance.'],
-  '/privacy': ['Privacy | Fitness Factory', 'How Fitness Factory handles customer and website data.'],
-  '/terms': ['Terms | Fitness Factory', 'Terms for shopping with Fitness Factory.'],
+  '/returns': ['Refund & Returns Policy | Fitness Factory', 'How Fitness Factory handles returns, exchanges and refunds, and why opened supplements cannot be returned.'],
+  '/refund-policy': ['Refund & Returns Policy | Fitness Factory', 'How Fitness Factory handles returns, exchanges and refunds, and why opened supplements cannot be returned.'],
+  '/privacy': ['Privacy Policy | Fitness Factory', 'What Fitness Factory collects, why, and why your card details never reach our servers.'],
+  '/terms': ['Terms & Conditions | Fitness Factory', 'The terms that apply when you buy from Fitness Factory in Sri Lanka.'],
 };
 
 const upsertMeta = (name, content, attribute = 'name') => {

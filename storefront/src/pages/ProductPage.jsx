@@ -20,7 +20,10 @@ export default function ProductPage({ product, products, onAdd }) {
   return <>
     <section className="product-detail section-pad">
       <div className="product-gallery">{product.imageUrl ? <img src={product.imageUrl} alt={product.title} width="800" height="900" /> : <div className="product-placeholder" role="img" aria-label={`Temporary image placeholder for ${product.title}`}><b>{product.brand}</b><span>Temporary product image</span></div>}</div>
-      <div className="product-buy"><p className="eyebrow">{product.brand} · {product.category}</p><h1>{product.title}</h1><p className="product-price">{money.format(product.price)}</p><p className="product-description">{product.description}</p>
+      <div className="product-buy"><p className="eyebrow">{product.brand} · {product.category}</p><h1>{product.title}</h1><p className="product-price">
+        {money.format(product.price)}
+        {product.regularPrice ? <><s>{money.format(product.regularPrice)}</s><span className="sale-badge">Save {product.percentOff}%</span></> : null}
+      </p><p className="product-description">{product.description}</p>
         <fieldset><legend>Size / weight</legend><div className="choice-row">{product.sizes?.map((item) => <label key={item.id}><input type="radio" name="size" value={item.id} checked={String(size) === String(item.id)} onChange={() => setSize(item.id)} /><span>{item.label}</span></label>)}</div></fieldset>
         <fieldset><legend>Flavour</legend><div className="choice-row">{product.flavours?.map((item) => <label key={item.id}><input type="radio" name="flavour" value={item.id} checked={String(flavour) === String(item.id)} onChange={() => setFlavour(item.id)} /><span>{item.name}</span></label>)}</div></fieldset>
         <div className="buy-row"><label>Quantity<input aria-label="Quantity" type="number" min="1" max="10" value={quantity} onChange={(e) => setQuantity(Math.min(10, Math.max(1, Number(e.currentTarget.value) || 1)))} /></label><button className="button primary" type="button" disabled={!product.inStock} onClick={() => onAdd({ itemCode: product.itemCode, sizeId: size, flavourId: flavour, quantity })}>{product.inStock ? 'Add to cart' : 'Out of stock'}</button></div>

@@ -48,6 +48,17 @@ export const metrics = [
     sql: `SELECT DISTINCT YEAR(idate) AS year FROM dbo.Invoice WHERE idate IS NOT NULL ORDER BY year DESC`,
   },
   {
+    // Every branch code that has ever invoiced, not just the two malls, so the
+    // "Today's sales" page can build a card/filter for a location even if it
+    // only ever invoices occasionally (e.g. a non-mall transfer destination).
+    id: 'invoice-branches',
+    page: 'today',
+    title: 'Branches with sales',
+    type: 'options',
+    hidden: true,
+    sql: `SELECT DISTINCT RTRIM(branch) AS branch FROM dbo.Invoice WHERE branch IS NOT NULL AND RTRIM(branch) <> '' ORDER BY branch`,
+  },
+  {
     id: 'best-sellers-by-category',
     page: 'dashboard',
     title: 'Best-selling items by category',

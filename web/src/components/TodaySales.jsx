@@ -12,15 +12,9 @@ import DataGrid from './DataGrid.jsx';
 import StatCard from './StatCard.jsx';
 import { compact, money, num, shortTime } from '../format.jsx';
 import { axisTick, gridStroke, tooltipProps } from '../charts.js';
+import { locationColor, locationName, locationShort } from '../locations.js';
 
-// Branch codes as stored in the database → names shown to users.
-const SHOPS = [
-  { code: 'all', name: 'All shops', short: 'All' },
-  { code: 'HCM', name: 'Havelock City Mall', short: 'HCM' },
-  { code: 'One_Galle_Face', name: 'One Galle Face', short: 'OGF' },
-];
-const shopName = (code) => SHOPS.find((s) => s.code === code)?.name ?? code;
-const SHOP_COLORS = { HCM: '#3b82f6', One_Galle_Face: '#e5e7eb' };
+const shopName = (code) => (code === 'all' ? 'All shops' : locationName(code));
 const REFRESH_MS = 60_000;
 
 // Today's date in Sri Lanka (where the shops are), whatever timezone this browser is in.
@@ -43,11 +37,24 @@ export default function TodaySales() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState(null);
+  // Every branch that has ever invoiced, not a fixed two-shop list, so the filter
+  // still offers a location that only occasionally rings up a sale (e.g. a
+  // transfer destination used for website orders).
+  const [branches, setBranches] = useState([]);
 
   // Full shop names do not fit the switcher on a phone.
   const narrow = useMediaQuery('(max-width: 36em)');
   const today = sriLankaToday();
   const isToday = date === today;
+
+  useEffect(() => {
+    getJson('/metrics/invoice-branches').then((d) => setBranches(d.rows.map((r) => r.branch))).catch(() => {});
+  }, []);
+
+  const shopOptions = useMemo(() => [
+    { value: 'all', label: 'All shops', short: 'All' },
+    ...branches.map((code) => ({ value: code, label: locationName(code), short: locationShort(code) })),
+  ], [branches]);
 
   const load = useCallback(async (signal) => {
     setLoading(true);
@@ -88,7 +95,7 @@ export default function TodaySales() {
     { key: 'invoiceNo', label: 'Invoice', render: (inv) => <Text span size="sm" c="dimmed">{inv.invoiceNo}</Text> },
     ...(shop === 'all' ? [{
       key: 'shop', label: 'Shop',
-      render: (inv) => <Badge variant="outline" color="gray" style={{ borderColor: SHOP_COLORS[inv.shop] }}>{shopName(inv.shop)}</Badge>,
+      render: (inv) => <Badge variant="outline" color="gray" style={{ borderColor: locationColor(inv.shop) }}>{shopName(inv.shop)}</Badge>,
     }] : []),
     { key: 'staff', label: 'Staff' },
     {
@@ -114,7 +121,7 @@ export default function TodaySales() {
           </Text>
           <Group gap="sm">
             <SegmentedControl aria-label="Shop" value={shop} onChange={setShop}
-              data={SHOPS.map((s) => ({ value: s.code, label: narrow ? s.short : s.name }))} />
+              data={shopOptions.map((s) => ({ value: s.value, label: narrow ? s.short : s.label }))} />
             <Group gap={4} wrap="nowrap">
               <ActionIcon variant="default" size="lg" onClick={() => setDate(shiftDate(date, -1))} aria-label="Previous day">
                 <IconChevronLeft size={18} />
@@ -146,20 +153,23 @@ export default function TodaySales() {
 
       {shop === 'all' && (
         <SimpleGrid cols={{ base: 1, sm: 2 }}>
-          {SHOPS.filter((s) => s.code !== 'all').map((s) => {
-            const t = view.byShop[s.code] ?? { revenue: 0, invoices: 0, qty: 0 };
+          {/* One card per branch that actually sold something this day — not a fixed
+              two-shop list, so a sale from any other location (a transfer/warehouse
+              location invoicing a website order, for instance) gets its own card too. */}
+          {Object.keys(view.byShop).sort((a, b) => view.byShop[b].revenue - view.byShop[a].revenue).map((code) => {
+            const t = view.byShop[code];
             const share = view.revenue ? Math.round((t.revenue / view.revenue) * 100) : 0;
             return (
-              <UnstyledButton key={s.code} onClick={() => setShop(s.code)} title={`Show only ${s.name}`}>
+              <UnstyledButton key={code} onClick={() => setShop(code)} title={`Show only ${locationName(code)}`}>
                 <Paper className="hover-lift">
                   <Group gap="xs" mb={4}>
-                    <Box w={10} h={10} style={{ borderRadius: '50%', background: SHOP_COLORS[s.code] }} />
-                    <Text fw={600}>{s.name}</Text>
+                    <Box w={10} h={10} style={{ borderRadius: '50%', background: locationColor(code) }} />
+                    <Text fw={600}>{locationName(code)}</Text>
                     <Text size="xs" c="dimmed" ml="auto">{share}% of revenue</Text>
                   </Group>
                   <Text fz={26} fw={700}>{money.format(t.revenue)}</Text>
                   <Text size="xs" c="dimmed" mb="xs">{num.format(t.invoices)} invoices · {num.format(t.qty)} items</Text>
-                  <Progress value={share} size="sm" color={SHOP_COLORS[s.code]} />
+                  <Progress value={share} size="sm" color={locationColor(code)} />
                 </Paper>
               </UnstyledButton>
             );
@@ -177,8 +187,8 @@ export default function TodaySales() {
               <YAxis tickFormatter={(v) => compact.format(v)} tick={axisTick} />
               <Tooltip {...tooltipProps} formatter={(v, name) => [money.format(v), shopName(name)]} />
               {shop === 'all' && <Legend formatter={(v) => shopName(v)} />}
-              {(shop === 'all' ? ['HCM', 'One_Galle_Face'] : [shop]).map((code) => (
-                <Bar key={code} dataKey={code} stackId="shops" fill={SHOP_COLORS[code]} maxBarSize={48} />
+              {(shop === 'all' ? Object.keys(view.byShop) : [shop]).map((code) => (
+                <Bar key={code} dataKey={code} stackId="shops" fill={locationColor(code)} maxBarSize={48} />
               ))}
             </BarChart>
           </ResponsiveContainer>

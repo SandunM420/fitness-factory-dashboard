@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { cloneElement, useEffect, useState } from 'react';
 import { ActionIcon, AppShell, Box, Burger, Button, Code, Group, Paper, Text, Title, Tooltip, useMantineColorScheme } from '@mantine/core';
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMoon, IconSun } from '@tabler/icons-react';
 import Sidebar, { Brand } from './Sidebar.jsx';
@@ -73,7 +73,8 @@ export default function AdminLayout({ current, parentId, page, onNavigate, user,
 
       <AppShell.Main>
         {page
-          ? page.element
+          // Pages that show several sections need to know which the user may see.
+          ? cloneElement(page.element, { user })
           : <Paper><Title order={3} size="h4">Page not found</Title><Text c="dimmed">Nothing is registered at <Code>#{current}</Code>.</Text></Paper>}
       </AppShell.Main>
     </AppShell>

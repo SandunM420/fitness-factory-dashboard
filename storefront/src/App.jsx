@@ -7,6 +7,12 @@ import ProductPage from './pages/ProductPage.jsx';
 import CartPage from './pages/CartPage.jsx';
 import CheckoutPage from './pages/CheckoutPage.jsx';
 import AccountPage from './pages/AccountPage.jsx';
+import { policyRoutes } from './content/policies.js';
+
+const POLICY_PATHS = {
+  ...Object.fromEntries(policyRoutes.map((name) => [`/${name}`, name])),
+  '/refund-policy': 'returns',
+};
 import { addCartLine, CART_STORAGE_KEY, readCart, updateCartQuantity } from './cart.js';
 import { categoryBySlug } from './data/categories.js';
 import { getProducts } from './lib.js';
@@ -41,7 +47,9 @@ export default function App() {
   else if (path === '/cart') page = <CartPage cart={cart} products={products} catalogueLoaded={catalogueLoaded} onQuantity={updateQuantity} onRemove={removeLine} />;
   else if (path === '/checkout') page = <CheckoutPage cart={cart} products={products} onComplete={clearCart} />;
   else if (path === '/account') page = <AccountPage />;
-  else if (['contact','faq','delivery','returns','privacy','terms'].includes(path.slice(1))) page = <InfoPage type={path.slice(1)} />;
+  // /refund-policy is an alias for /returns: payment providers and their partner
+  // banks look for a page by that name, and an existing link should not break.
+  else if (POLICY_PATHS[path]) page = <InfoPage type={POLICY_PATHS[path]} />;
   else page = <InfoPage type="faq" />;
   return <Layout theme={theme} setTheme={setTheme} cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}>{page}</Layout>;
 }

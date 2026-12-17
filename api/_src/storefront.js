@@ -4,17 +4,18 @@
 import { Router } from 'express';
 import { getPool, sql } from './db.js';
 import { all, toRow } from './store.js';
+import { loadOptions, regularPrice, saleOf, sellingPrice } from './options.js';
 
 const router = Router();
 const wrap = (fn) => (req, res, next) => fn(req, res).catch(next);
 
 router.get('/products', wrap(async (_req, res) => {
   const websiteProducts = (await all(`
-    SELECT p.item_code, p.title, p.brand, p.category, p.description,
-           m.image_url, m.benefits, m.ingredients, m.usage, m.warnings
-    FROM website_products p LEFT JOIN product_merchandising m ON m.item_code = p.item_code
-    WHERE status = 'active'
-    ORDER BY category, title`)).map(toRow);
+    SELECT p.item_code, p.title, p.brand, c.name AS category, p.description,
+           p.image_url, p.benefits, p.ingredients, p.usage, p.warnings
+    FROM products p LEFT JOIN categories c ON c.slug = p.category_slug
+    WHERE p.status = 'active'
+    ORDER BY c.sort_order, p.title`)).map(toRow);
 
   if (!websiteProducts.length) {
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
@@ -26,7 +27,7 @@ router.get('/products', wrap(async (_req, res) => {
   const request = (await getPool()).request();
   codes.forEach((code, index) => request.input(`code${index}`, sql.VarChar(40), code));
 
-  const [posResult, sizes, variants, flavours] = await Promise.all([
+  const [posResult, sizes, options, flavours] = await Promise.all([
     request.query(`
       SELECT RTRIM(itcode) AS itemCode, uprice AS price,
              ISNULL(HCM, 0) + ISNULL(One_Galle_Face, 0) + ISNULL(Hill_Street, 0) + ISNULL(Gym_Store, 0) AS totalQty
@@ -35,11 +36,23 @@ router.get('/products', wrap(async (_req, res) => {
     all(`SELECT id, item_code, label, value, unit, code FROM product_sizes
          WHERE active = 1 AND item_code IN (${codes.map(() => '?').join(', ')})
          ORDER BY item_code, sort_order, label`, ...codes).then((rows) => rows.map(toRow)),
-    all(`SELECT item_code, flavour_id, price, qty FROM product_variants
-         WHERE active = 1 AND visible_on_web = 1 AND qty > 0
-           AND item_code IN (${codes.map(() => '?').join(', ')})`, ...codes).then((rows) => rows.map(toRow)),
+    loadOptions(codes),
     all('SELECT id, name, code FROM flavours WHERE active = 1').then((rows) => rows.map(toRow)),
   ]);
+
+  // An option is sellable when it is active, visible and some shop holds it.
+  // Quantities stay private: only the total decides the in-stock flag.
+  const variants = options
+    .filter((option) => option.active && option.visible)
+    .map((option) => ({
+      item_code: option.item_code,
+      flavour_id: option.flavour_id,
+      price: sellingPrice(option),
+      regularPrice: regularPrice(option),
+      sale: saleOf(option),
+      qty: Object.values(option.stock).reduce((sum, qty) => sum + Number(qty || 0), 0),
+    }))
+    .filter((variant) => variant.qty > 0);
 
   const posByCode = new Map(posResult.recordset.map((row) => [row.itemCode, row]));
   const flavourById = new Map(flavours.map((flavour) => [flavour.id, flavour]));
@@ -47,7 +60,10 @@ router.get('/products', wrap(async (_req, res) => {
     const pos = posByCode.get(product.item_code);
     if (!pos) return [];
     const ownVariants = variants.filter((variant) => variant.item_code === product.item_code);
-    const variantPrices = ownVariants.map((variant) => Number(variant.price)).filter(Number.isFinite);
+    const sellable = ownVariants.filter((variant) => Number.isFinite(Number(variant.price)));
+    const cheapest = sellable.length
+      ? sellable.reduce((low, variant) => (Number(variant.price) < Number(low.price) ? variant : low))
+      : null;
     const availableFlavours = [...new Map(ownVariants.map((variant) => {
       const flavour = flavourById.get(variant.flavour_id);
       return flavour ? [flavour.id, flavour] : [null, null];
@@ -58,7 +74,13 @@ router.get('/products', wrap(async (_req, res) => {
       brand: product.brand,
       category: product.category,
       description: product.description,
-      price: variantPrices.length ? Math.min(...variantPrices) : Number(pos.price) || 0,
+      price: cheapest ? cheapest.price : Number(pos.price) || 0,
+      // The crossed-out price and badge the card and product page show. Only
+      // the cheapest sellable option decides them, because that is the option
+      // whose price is quoted — a different option being on sale must not put
+      // a saving on a price that isn't discounted.
+      regularPrice: cheapest?.sale ? cheapest.regularPrice : null,
+      percentOff: cheapest?.sale ? cheapest.sale.percentOff : null,
       inStock: ownVariants.reduce((sum, variant) => sum + Number(variant.qty || 0), 0) > 0,
       sizes: sizes.filter((size) => size.item_code === product.item_code).map(({ item_code: _omit, ...size }) => size),
       flavours: availableFlavours,

@@ -33,6 +33,26 @@ import { notify } from '../notify.js';
 
 const statusColor = { draft: 'gray', active: 'green', archived: 'orange' };
 
+// Mirrors saleOf() in api/_src/options.js: a sale counts only when there is a
+// normal price to discount and the sale price is below it. Keep the two in step
+// — this one decides what staff are shown, that one what shoppers are charged.
+function saleOf(option, posPrice) {
+  const regular = option?.price === '' || option?.price == null ? Number(posPrice) : Number(option.price);
+  const sale = option?.salePrice === '' || option?.salePrice == null ? NaN : Number(option.salePrice);
+  if (!Number.isFinite(regular) || !Number.isFinite(sale) || sale >= regular) return null;
+  return { regular, sale, percentOff: Math.round(((regular - sale) / regular) * 100) };
+}
+
+// Sentinel for "this field is empty" in the Status/Category/Brand filters. A
+// real value can never be this, so it can't collide with one.
+const NOT_SET = '\u0000not-set';
+
+const SETUP_FILTERS = [
+  { value: 'saved', label: 'Set up' },
+  { value: 'new', label: 'Not set up' },
+  { value: 'no-options', label: 'No Options yet' },
+];
+
 /* Sample catalogue used only when the live /catalog/products call fails — e.g.
  * on a preview deployment where the read-only POS credentials are intentionally
  * absent. It keeps the product list explorable; saving, loading and photo
@@ -85,7 +105,7 @@ const blankDraft = (product) => ({
   variantType: 'flavour', // 'flavour' | 'weight' | 'both'
   flavourOptions: [],     // flavours the product actually sells
   weightOptions: [],      // weights the product actually sells
-  options: [],            // { id, flavour, weight, sku, qty, price, imageId, visible }
+  options: [],            // { id, flavour, weight, sku, qty, price, salePrice, imageId, visible }
 });
 
 /* Which photo a shopper sees for a flavour/weight choice. Lead's fallback:
@@ -118,7 +138,7 @@ function buildOptions(draft) {
       const key = `${flavour}|${weight}`;
       const existing = prev.get(key);
       const sku = [base, slug(flavour), slug(weight)].filter(Boolean).join('-');
-      rows.push(existing ? { ...existing, sku } : { id: key, flavour, weight, sku, qty: 0, price: '', imageId: null, visible: true });
+      rows.push(existing ? { ...existing, sku } : { id: key, flavour, weight, sku, qty: 0, price: '', salePrice: '', imageId: null, visible: true });
     }
   }
   return rows;
@@ -180,6 +200,7 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
   const previewOption = draft.options.find((v) => v.flavour === preview.flavour && v.weight === preview.weight) || draft.options[0];
   const previewResolved = resolveImage(draft, previewOption?.flavour, previewOption?.weight);
   const previewPrice = previewOption?.price !== '' && previewOption?.price != null ? Number(previewOption.price) : linked?.price;
+  const previewDiscount = previewOption ? saleOf(previewOption, linked?.price) : null;
 
   // Inline "not ready to publish" flags — same rules the API enforces.
   const issues = [];
@@ -188,6 +209,9 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
   if (!draft.brand) issues.push('Add a brand.');
   if (!draft.category) issues.push('Choose one of the six website categories.');
   if (!draft.options.length) issues.push('Add at least one Option.');
+  if (draft.options.some((v) => v.salePrice !== '' && v.salePrice != null && !saleOf(v, linked?.price))) {
+    issues.push('A sale price is not below its normal price — fix it or clear it.');
+  }
   if (!draft.images.length) issues.push('Upload at least one photo and pick a cover.');
   const allocated = draft.options.reduce((sum, v) => sum + (Number(v.qty) || 0), 0);
   const overStock = draft.itemCode && allocated > posTotal;
@@ -295,7 +319,9 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
                 <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
                   {draft.images.map((img) => (
                     <Card key={img.id} p="xs" withBorder radius="md">
-                      <Card.Section><Image src={img.url} h={110} fit="cover" alt={img.name} /></Card.Section>
+                      <Card.Section bg="var(--mantine-color-default-hover)" p={6}>
+                        <Image src={img.url} h={110} fit="contain" alt={img.name} />
+                      </Card.Section>
                       <Group justify="space-between" mt="xs" gap={4}>
                         <Tooltip label={draft.coverId === img.id ? 'Cover photo' : 'Set as cover'}>
                           <ActionIcon variant="subtle" color="orange" aria-label="Set cover" onClick={() => set({ coverId: img.id })}>
@@ -363,11 +389,14 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
                 <Table verticalSpacing="xs" horizontalSpacing="sm" miw={720}>
                   <Table.Thead><Table.Tr>
                     <Table.Th>Option</Table.Th><Table.Th>SKU</Table.Th><Table.Th>Stock</Table.Th>
-                    <Table.Th>Price override</Table.Th><Table.Th>Photo</Table.Th><Table.Th>Shown</Table.Th><Table.Th>Visible</Table.Th><Table.Th />
+                    <Table.Th>Price</Table.Th><Table.Th>Sale price</Table.Th><Table.Th>Photo</Table.Th><Table.Th>Shown</Table.Th><Table.Th>Visible</Table.Th><Table.Th />
                   </Table.Tr></Table.Thead>
                   <Table.Tbody>
                     {draft.options.map((v) => {
                       const resolved = resolveImage(draft, v.flavour, v.weight);
+                      const discount = saleOf(v, linked?.price);
+                      const regular = v.price === '' || v.price == null ? Number(linked?.price) : Number(v.price);
+                      const badPrice = v.salePrice !== '' && v.salePrice != null && !discount;
                       const shown = v.imageId ? draft.images.find((i) => i.id === v.imageId) : resolved.img;
                       return (
                         <Table.Tr key={v.id}>
@@ -375,8 +404,17 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
                           <Table.Td><Code>{v.sku}</Code></Table.Td>
                           <Table.Td><TextInput w={80} size="xs" type="number" min={0} value={v.qty} onChange={(e) => setOption(v.id, { qty: e.currentTarget.value })} /></Table.Td>
                           <Table.Td><TextInput w={110} size="xs" type="number" min={0} placeholder={linked?.price ? money.format(linked.price) : 'POS'} value={v.price} onChange={(e) => setOption(v.id, { price: e.currentTarget.value })} /></Table.Td>
+                          <Table.Td>
+                            <TextInput w={110} size="xs" type="number" min={0} placeholder="No sale"
+                              error={badPrice} value={v.salePrice ?? ''}
+                              onChange={(e) => setOption(v.id, { salePrice: e.currentTarget.value })} />
+                            {discount && <Badge size="xs" color="red" variant="light" mt={4}>-{discount.percentOff}%</Badge>}
+                            {badPrice && <Text size="xs" c="red" mt={4}>
+                              {Number.isFinite(regular) ? `Must be below ${money.format(regular)}` : 'Set a price first'}
+                            </Text>}
+                          </Table.Td>
                           <Table.Td><Select w={140} size="xs" clearable placeholder="Auto" data={imageChoices} value={v.imageId} onChange={(id) => setOption(v.id, { imageId: id })} /></Table.Td>
-                          <Table.Td>{shown ? <Image src={shown.url} w={32} h={32} radius="sm" fit="cover" alt="" /> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
+                          <Table.Td>{shown ? <Image src={shown.url} w={32} h={32} radius="sm" fit="contain" bg="var(--mantine-color-default-hover)" alt="" /> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
                           <Table.Td><Switch size="sm" checked={v.visible} onChange={(e) => setOption(v.id, { visible: e.currentTarget.checked })} /></Table.Td>
                           <Table.Td><ActionIcon variant="subtle" color="red" aria-label="Remove Option" onClick={() => set({ options: draft.options.filter((x) => x.id !== v.id) })}><IconTrash size={15} /></ActionIcon></Table.Td>
                         </Table.Tr>
@@ -406,14 +444,29 @@ function ProductEditor({ product, data, initialDraft, onBack, onSaved }) {
             <Paper>
               <Title order={3} fz="md" mb="md">Storefront preview</Title>
               <Card withBorder radius="md" p="md">
-                <Card.Section>
-                  {previewResolved.img ? <Image src={previewResolved.img.url} h={220} fit="cover" alt={draft.title} />
-                    : <Group justify="center" h={220}><IconPhoto size={30} /></Group>}
+                {/* Matches the shop's product tile: a 0.86 portrait frame with the
+                    photo contained, never cropped (.product-visual in the
+                    storefront's styles.css). Packshots are tall, so cropping
+                    them here would show staff a picture the shopper never
+                    sees. */}
+                <Card.Section bg="var(--mantine-color-default-hover)"
+                  style={{ aspectRatio: '0.86', display: 'grid', placeItems: 'center', padding: 'var(--mantine-spacing-md)' }}>
+                  {previewResolved.img
+                    ? <Image src={previewResolved.img.url} w="100%" h="100%" fit="contain" alt={draft.title} />
+                    : <IconPhoto size={30} />}
                 </Card.Section>
                 <Stack gap={6} mt="md">
                   {draft.brand && <Text size="xs" tt="uppercase" c="dimmed" fw={600}>{draft.brand}</Text>}
                   <Text fw={700}>{draft.title || 'Product title'}</Text>
-                  <Text fw={700} c="orange">{previewPrice != null ? money.format(previewPrice) : 'Price from POS'}</Text>
+                  {previewDiscount ? (
+                    <Group gap="xs" align="center">
+                      <Text fw={700} c="orange">{money.format(previewDiscount.sale)}</Text>
+                      <Text size="sm" c="dimmed" td="line-through">{money.format(previewDiscount.regular)}</Text>
+                      <Badge size="sm" color="red">-{previewDiscount.percentOff}%</Badge>
+                    </Group>
+                  ) : (
+                    <Text fw={700} c="orange">{previewPrice != null ? money.format(previewPrice) : 'Price from POS'}</Text>
+                  )}
                   {!!draft.flavourOptions.length && draft.variantType !== 'weight' && (
                     <Select size="xs" label="Flavour" data={draft.flavourOptions} value={preview.flavour || null} onChange={(v) => setPreview((p) => ({ ...p, flavour: v || '' }))} />
                   )}
@@ -438,6 +491,10 @@ export default function ProductStudioPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState(null);
+  const [categoryFilter, setCategoryFilter] = useState(null);
+  const [brandFilter, setBrandFilter] = useState(null);
+  const [setupFilter, setSetupFilter] = useState(null);
   const [editing, setEditing] = useState(null); // { product, draft }
   const [saved, setSaved] = useState({});        // item_code -> saved summary
   const [opening, setOpening] = useState(false);
@@ -448,12 +505,17 @@ export default function ProductStudioPage() {
       .catch(() => { /* studio list is best-effort; the POS/sample list still shows */ });
   }, []);
 
-  useEffect(() => {
+  // Pulled out of the effect so the banners can offer a Retry: a POS outage is
+  // usually a blip, and re-reading beats telling staff to reload the browser.
+  const loadCatalogue = useCallback(() => {
+    setData(null);
     requestJson('/catalog/products')
       .then(setData)
-      .catch(() => setData(SAMPLE_DATA)); // preview with no POS — fall back to sample so the UI is explorable
+      .catch(() => setData(SAMPLE_DATA)); // no POS and no API — fall back to sample so the UI is explorable
     loadSaved();
   }, [loadSaved]);
+
+  useEffect(() => { loadCatalogue(); }, [loadCatalogue]);
 
   // Open a product: load its saved record if there is one, else start blank.
   const openProduct = async (product) => {
@@ -485,11 +547,59 @@ export default function ProductStudioPage() {
     return list;
   }, [data, saved]);
 
-  const rows = useMemo(() => {
+  // One row model, so the filters, the table and the counts all read the same
+  // values. A saved record wins over whatever the POS/sample list carries.
+  const view = useMemo(() => merged.map((p) => {
+    const s = saved[p.itemCode];
+    return {
+      p,
+      s,
+      code: p.itemCode,
+      title: s?.title || p.website?.title || p.itemName,
+      brand: s?.brand || p.website?.brand || '',
+      category: s?.category || p.website?.category || '',
+      status: s?.status || p.website?.status || 'draft',
+      optionCount: s?.optionCount ?? p.variants?.length ?? 0,
+      isSaved: Boolean(s),
+    };
+  }), [merged, saved]);
+
+  // Only offer values that exist in the list, plus "not set" when some row is
+  // missing one — that is how you find the products still to be filled in.
+  const [statusOptions, categoryOptions, brandOptions] = useMemo(() => {
+    const choices = (key) => {
+      const values = [...new Set(view.map((r) => r[key]).filter(Boolean))].sort();
+      const list = values.map((v) => ({ value: v, label: v }));
+      if (view.some((r) => !r[key])) list.push({ value: NOT_SET, label: 'Not set' });
+      return list;
+    };
+    return [choices('status'), choices('category'), choices('brand')];
+  }, [view]);
+
+  const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return merged.filter((p) => !q || [p.itemCode, p.itemName, p.website?.title, p.website?.brand, p.website?.category]
-      .some((v) => String(v ?? '').toLowerCase().includes(q)));
-  }, [merged, search]);
+    const matches = (value, filter) => !filter || (filter === NOT_SET ? !value : value === filter);
+    return view.filter((r) => {
+      if (q && ![r.code, r.title, r.brand, r.category, r.p.itemName]
+        .some((v) => String(v ?? '').toLowerCase().includes(q))) return false;
+      if (!matches(r.status, statusFilter)) return false;
+      if (!matches(r.category, categoryFilter)) return false;
+      if (!matches(r.brand, brandFilter)) return false;
+      if (setupFilter === 'saved' && !r.isSaved) return false;
+      if (setupFilter === 'new' && r.isSaved) return false;
+      if (setupFilter === 'no-options' && r.optionCount > 0) return false;
+      return true;
+    });
+  }, [view, search, statusFilter, categoryFilter, brandFilter, setupFilter]);
+
+  const filtersOn = Boolean(search || statusFilter || categoryFilter || brandFilter || setupFilter);
+  const clearFilters = () => {
+    setSearch('');
+    setStatusFilter(null);
+    setCategoryFilter(null);
+    setBrandFilter(null);
+    setSetupFilter(null);
+  };
 
   if (!data && !error) return <Loader />;
   if (!data) return <Alert color="red" title="Could not load products">{error}</Alert>;
@@ -505,20 +615,41 @@ export default function ProductStudioPage() {
   return (
     <Stack gap="lg">
       {data.sample && (
-        <Alert color="yellow" variant="light" icon={<IconExclamationCircle size={18} />} title="Sample stock list on this preview">
-          The read-only POS isn’t connected on this preview, so the product list below is sample data. Saving, reopening and photo uploads are fully real — they use the website catalogue database and the image store — so you can test the whole workflow safely without touching the live shop.
+        <Alert color="yellow" variant="light" icon={<IconExclamationCircle size={18} />} title="Sample stock list — this is not your catalogue"
+          /* Shown whenever the catalogue call fails outright: no POS and no API.
+             Nothing below is real, so say so before anyone edits against it. */>
+          The product list could not be loaded, so the rows below are sample data — not your real stock items. Saving, reopening and photo uploads are fully real, so the workflow is safe to test, but check the list is live before editing a real product.
+          <Button mt="sm" size="xs" variant="light" color="yellow" onClick={loadCatalogue}>Try again</Button>
+        </Alert>
+      )}
+      {data.posUnavailable && (
+        <Alert color="orange" variant="light" icon={<IconExclamationCircle size={18} />} title="Stock figures unavailable — VinSim could not be reached">
+          Your saved website products are listed below and are fully editable, but stock items that only exist in the POS are missing, and stock counts and POS prices are blank. This is usually a brief network blip.
+          <Button mt="sm" size="xs" variant="light" color="orange" onClick={loadCatalogue}>Try again</Button>
         </Alert>
       )}
       <Paper>
         <Group justify="space-between" align="end" wrap="wrap">
           <div><Title order={2} fz="lg">Products</Title><Text size="sm" c="dimmed">Add a product, upload photos and build Options in one place.</Text></div>
           <Group>
-            <Badge color="orange" variant="light">{rows.length} of {merged.length}</Badge>
+            <Badge color="orange" variant="light">{filtered.length} of {view.length}</Badge>
             <Button color="orange" leftSection={<IconPlus size={16} />} loading={opening} onClick={() => openProduct(null)}>Add product</Button>
           </Group>
         </Group>
-        <TextInput mt="md" placeholder="Search product, code, brand or category" leftSection={<IconSearch size={16} />}
-          value={search} onChange={(e) => setSearch(e.currentTarget.value)} />
+        <Group mt="md" align="end" wrap="wrap" gap="sm">
+          <TextInput style={{ flex: '1 1 260px' }} placeholder="Search product, code, brand or category"
+            leftSection={<IconSearch size={16} />}
+            value={search} onChange={(e) => setSearch(e.currentTarget.value)} />
+          <Select w={150} clearable placeholder="Status" aria-label="Filter by status"
+            data={statusOptions} value={statusFilter} onChange={setStatusFilter} />
+          <Select w={170} clearable searchable placeholder="Category" aria-label="Filter by category"
+            data={categoryOptions} value={categoryFilter} onChange={setCategoryFilter} />
+          <Select w={170} clearable searchable placeholder="Brand" aria-label="Filter by brand"
+            data={brandOptions} value={brandFilter} onChange={setBrandFilter} />
+          <Select w={170} clearable placeholder="Setup" aria-label="Filter by setup state"
+            data={SETUP_FILTERS} value={setupFilter} onChange={setSetupFilter} />
+          {filtersOn && <Button variant="subtle" color="gray" onClick={clearFilters}>Clear</Button>}
+        </Group>
       </Paper>
       <Paper p={0} style={{ overflow: 'hidden' }}>
         <ScrollArea>
@@ -528,24 +659,23 @@ export default function ProductStudioPage() {
               <Table.Th>Options</Table.Th><Table.Th>POS price</Table.Th><Table.Th>Status</Table.Th><Table.Th>Saved</Table.Th>
             </Table.Tr></Table.Thead>
             <Table.Tbody>
-              {!rows.length && (
-                <Table.Tr><Table.Td colSpan={7}><Text size="sm" c="dimmed" ta="center" py="md">No products match your search. Clear the search, or use “Add product” to set up a new one.</Text></Table.Td></Table.Tr>
+              {!filtered.length && (
+                <Table.Tr><Table.Td colSpan={7}><Text size="sm" c="dimmed" ta="center" py="md">
+                  {filtersOn ? 'No products match these filters. Clear them, or use “Add product” to set up a new one.'
+                    : 'No products yet. Use “Add product” to set one up.'}
+                </Text></Table.Td></Table.Tr>
               )}
-              {rows.map((p) => {
-                const s = saved[p.itemCode];
-                const status = s?.status || p.website?.status || 'draft';
-                return (
-                  <Table.Tr key={p.itemCode} style={{ cursor: 'pointer' }} onClick={() => openProduct(p)}>
-                    <Table.Td><Text size="sm" fw={600}>{s?.title || p.website?.title || p.itemName}</Text><Code>{p.itemCode}</Code></Table.Td>
-                    <Table.Td>{s?.brand || p.website?.brand || '—'}</Table.Td>
-                    <Table.Td>{s?.category || p.website?.category || '—'}</Table.Td>
-                    <Table.Td>{s?.optionCount ?? p.variants.length ?? 0}</Table.Td>
-                    <Table.Td>{p.price ? money.format(p.price) : '—'}</Table.Td>
-                    <Table.Td><Badge color={statusColor[status] ?? 'gray'} variant="light">{status}</Badge></Table.Td>
-                    <Table.Td>{s ? <Badge size="sm" variant="dot" color="green">Saved</Badge> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
-                  </Table.Tr>
-                );
-              })}
+              {filtered.map((r) => (
+                <Table.Tr key={r.code} style={{ cursor: 'pointer' }} onClick={() => openProduct(r.p)}>
+                  <Table.Td><Text size="sm" fw={600}>{r.title}</Text><Code>{r.code}</Code></Table.Td>
+                  <Table.Td>{r.brand || '—'}</Table.Td>
+                  <Table.Td>{r.category || '—'}</Table.Td>
+                  <Table.Td>{r.optionCount}</Table.Td>
+                  <Table.Td>{r.p.price ? money.format(r.p.price) : '—'}</Table.Td>
+                  <Table.Td><Badge color={statusColor[r.status] ?? 'gray'} variant="light">{r.status}</Badge></Table.Td>
+                  <Table.Td>{r.isSaved ? <Badge size="sm" variant="dot" color="green">Saved</Badge> : <Text size="xs" c="dimmed">—</Text>}</Table.Td>
+                </Table.Tr>
+              ))}
             </Table.Tbody>
           </Table>
         </ScrollArea>
