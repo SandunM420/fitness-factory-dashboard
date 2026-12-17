@@ -21,12 +21,14 @@ repository. The deploy uses explicit FTPS on port 21.
 
 ## What a run does
 
-1. Builds the Vite storefront from `storefront/`.
+1. Builds the admin and storefront via `npm run build --prefix web`.
 2. Assembles a clean runtime package with the Express API and production
    dependencies.
 3. Uploads the package without deleting remote files.
-4. Uploads `tmp/restart.txt` only after the application files, asking Passenger
-   to restart the app after a complete upload.
+4. Uploads a unique `tmp/restart.txt` only after the application files, asking
+   Passenger to restart the app after every complete upload, including reruns.
+5. Compares the public admin HTML, JavaScript bundle and logo with the exact
+   release bytes. A successful upload alone does not pass this verification.
 
 The workflow does not run on ordinary Git pushes. A manual run succeeds only
 after the four FTP environment secrets above are configured with valid values.
