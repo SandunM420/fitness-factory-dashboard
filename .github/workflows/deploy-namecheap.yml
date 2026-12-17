@@ -36,12 +36,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: storefront/package-lock.json
+          cache-dependency-path: |
+            storefront/package-lock.json
+            web/package-lock.json
 
-      - name: Build storefront
+      - name: Build admin and storefront
         run: |
           npm ci --prefix storefront
-          npm run build --prefix storefront
+          npm ci --prefix web
+          # Canonical build: compiles the admin app (web/) and storefront, then
+          # assemble-build.mjs combines them into dist/ (storefront at the root,
+          # admin at dist/admin/). CI=true makes the assemble step fail if any
+          # business.js policy detail is still a placeholder.
+          npm run build --prefix web
 
       - name: Assemble clean runtime package
         shell: bash
@@ -49,7 +56,7 @@ jobs:
           set -euo pipefail
           mkdir -p deploy/api deploy/dist deploy/tmp
           cp -R api/_src deploy/api/
-          cp -R storefront/dist/. deploy/dist/
+          cp -R dist/. deploy/dist/
           node --input-type=module <<'NODE'
           import { readFile, writeFile } from 'node:fs/promises';
           const api = JSON.parse(await readFile('api/package.json', 'utf8'));

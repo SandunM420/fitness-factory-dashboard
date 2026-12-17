@@ -46,7 +46,7 @@ export const policies = {
         heading: 'Damaged, expired or incorrect items',
         body: [
           p(`Please check your order as soon as it arrives. If an item is damaged, leaking, already expired, or is not what you ordered, contact us within ${b.faultReportWindow} of delivery with your order number and clear photographs of the item, its seal, its expiry date and the outer packaging.`),
-          p('We will arrange a replacement or a full refund, including the original delivery charge, at your choice and subject to stock. You will not be asked to pay return shipping in these cases.'),
+          p('We will arrange a replacement or a full refund, at your choice and subject to stock. You will not be asked to pay return shipping in these cases.'),
         ],
       },
       {
@@ -58,7 +58,6 @@ export const policies = {
         body: [
           p(`Once we receive your return and inspect it, we will tell you whether the refund has been approved. Approved refunds are processed within ${b.refundProcessing} and are issued to the original payment method through ${b.paymentProcessor}. We cannot refund to a different card, account or person.`),
           p(`Your bank or card issuer controls how quickly the money appears, which typically takes ${b.refundToCard} after we process it. Refunds for orders paid with Koko are returned through Koko on the same basis.`),
-          p('Unless the return is the result of our error, the refund covers the price of the goods and excludes the original delivery charge.'),
         ],
       },
       {
@@ -167,7 +166,7 @@ export const policies = {
     sections: [
       {
         heading: 'About these terms',
-        body: [p(`Welcome to ${b.tradingName}. These Terms and Conditions govern your use of this website and the purchase of products from it. This website is operated by ${b.legalName}, registered in ${b.governingLaw} under company number ${b.registrationNo}, at ${b.address}. By using this website or placing an order, you agree to these terms. Please read them before you buy.`)],
+        body: [p(`Welcome to ${b.tradingName}. These Terms and Conditions govern your use of this website and the purchase of products from it. This website is operated by ${b.legalName} of ${b.address}, ${b.governingLaw}. By using this website or placing an order, you agree to these terms. Please read them before you buy.`)],
       },
       {
         heading: 'Using this website',
@@ -199,7 +198,7 @@ export const policies = {
         heading: 'Orders and payment',
         body: [
           p('Placing an order is an offer to buy. A contract is formed only when we accept your order and confirm dispatch. We may refuse or cancel an order, and refund any payment in full, where the product is out of stock, where there has been a pricing or description error, where we cannot deliver to your address, or where we suspect fraud.'),
-          p(`Payment is taken at checkout through ${b.paymentProcessor}, which accepts ${b.paymentMethods}. By paying you confirm that you are authorised to use the payment method and you authorise the charge for the full order value, including any delivery charge.`),
+          p(`Payment is taken at checkout through ${b.paymentProcessor}, which accepts ${b.paymentMethods}. By paying you confirm that you are authorised to use the payment method and you authorise the charge for the full order value.`),
           p('We do not store or have access to your full card details. See our Privacy Policy for how payment data is handled.'),
           p('Stock is reserved for you when your order is placed. If payment is not completed, the reservation is released and the items return to general stock.'),
         ],
@@ -260,7 +259,7 @@ export const policies = {
       },
       {
         heading: 'Delivery charges',
-        body: [p(`Delivery is charged at ${b.deliveryFee}, shown at checkout before you pay. Orders over ${b.freeDeliveryOver} are delivered free.`)],
+        body: [p('Delivery is free on every order, anywhere in Sri Lanka. There is no minimum order value and no delivery charge is added at checkout, so the total you see is the total you pay.')],
       },
       {
         heading: 'Tracking your order',

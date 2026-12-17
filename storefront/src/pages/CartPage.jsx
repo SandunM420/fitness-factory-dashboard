@@ -41,7 +41,7 @@ export default function CartPage({ cart, products, catalogueLoaded, onQuantity, 
       </section>
       <aside className="order-summary">
         <p className="eyebrow">Order summary</p><h2>{money.format(totals.total)}</h2>
-        <dl><div><dt>Subtotal</dt><dd>{money.format(totals.subtotal)}</dd></div><div><dt>Delivery</dt><dd>Calculated at checkout</dd></div></dl>
+        <dl><div><dt>Subtotal</dt><dd>{money.format(totals.subtotal)}</dd></div><div><dt>Delivery</dt><dd>Free</dd></div></dl>
         <p className="summary-note">Final delivery timing and charges remain provisional until Fitness Factory confirms the policy.</p>
         <Link className={`button primary checkout-button${hasInvalid || !catalogueLoaded ? ' disabled' : ''}`} href={hasInvalid || !catalogueLoaded ? '/cart' : '/checkout'} aria-disabled={hasInvalid || !catalogueLoaded}>{hasInvalid ? 'Review unavailable items' : 'Continue to checkout'}</Link>
         <Link className="continue-link" href="/products">Continue shopping</Link>
