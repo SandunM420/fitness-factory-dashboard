@@ -6,19 +6,15 @@ Actions on `main` and chooses `deploy` in the confirmation field.
 
 ## One-time GitHub settings
 
-In the repository's **Settings → Secrets and variables → Actions**, add:
+In the repository's **Settings → Environments → FTP_USERNAME**, configure these
+environment secrets:
 
-Repository secrets:
-
-- `NAMECHEAP_FTP_HOST` — Namecheap FTPS hostname
-- `NAMECHEAP_FTP_USERNAME` — FTP account username
-- `NAMECHEAP_FTP_PASSWORD` — FTP account password
-
-Repository variable:
-
-- `NAMECHEAP_FTP_REMOTE_DIR` — absolute FTP path to the existing cPanel Node.js
-  application root, ending in `/` (the directory that contains `api/`, `dist/`,
-  `package.json`, and `tmp/`).
+- `FTP_SERVER` — Namecheap FTPS hostname
+- `FTP_USERNAME` — FTP account username
+- `FTP_PASSWORD` — FTP account password
+- `FTP_SERVER_DIR` — absolute FTP path to the existing cPanel Node.js
+  application root, ending in `/` (the directory that contains `api/`,
+  `dist/`, `package.json`, and `tmp/`).
 
 Enter the password directly in GitHub's secret form; never commit it to this
 repository. The deploy uses explicit FTPS on port 21.
@@ -33,4 +29,4 @@ repository. The deploy uses explicit FTPS on port 21.
    to restart the app after a complete upload.
 
 The workflow does not run on ordinary Git pushes. A manual run succeeds only
-after the FTP secrets and application-root variable above are configured.
+after the four FTP environment secrets above are configured with valid values.
